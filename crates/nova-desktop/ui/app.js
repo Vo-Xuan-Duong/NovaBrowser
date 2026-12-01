@@ -22,6 +22,13 @@
   ];
   const address = document.getElementById("address");
   const tabList = document.getElementById("tab-list");
+  const permissionBlocked = document.getElementById("permission-blocked");
+  let permissionNoticeTimer = null;
+  function clearPermissionNotice() {
+    clearTimeout(permissionNoticeTimer);
+    permissionBlocked.hidden = true;
+    permissionBlocked.textContent = "";
+  }
   const statusBubble = document.getElementById("status-bubble");
   const statusMessage = document.getElementById("status-message");
   const loadingIndicator = document.getElementById("loading-indicator");
@@ -205,6 +212,7 @@
   const settingsView = window.NovaSettings.create({
     invoke,
     onOpen() {
+      clearPermissionNotice();
       closeLibrary();
       homeView.hide();
       pageArea.hidden = true;
@@ -381,6 +389,7 @@
       tabList.append(item);
 
       if (tab.active) {
+        if (activeTabId !== tab.id) clearPermissionNotice();
         activeTabId = tab.id;
         currentTitle = tab.title || "New tab";
         currentTabAddress = tab.address || "";
@@ -729,6 +738,7 @@
     await Promise.all([
       listen("browser-status", ({ payload }) => {
         if (payload.address) {
+          if (payload.address !== currentTabAddress) clearPermissionNotice();
           currentTabAddress = payload.address;
           if (!settingsView.isOpen() && document.activeElement !== address) address.value = payload.address;
           syncDocumentView();
@@ -737,6 +747,15 @@
         statusMessage.textContent = i18n.t(payload.message);
         statusBubble.classList.toggle("is-visible", payload.showStatus);
         loadingIndicator.classList.toggle("is-loading", payload.loading);
+      }),
+      listen("browser-permission-denied", ({ payload }) => {
+        if (payload !== activeTabId || settingsView.isOpen() || !libraryPanel.hidden) return;
+        if (!/^https?:\/\//i.test(currentTabAddress)) return;
+        clearPermissionNotice();
+        permissionBlocked.textContent = i18n.t("Permission blocked");
+        permissionBlocked.title = i18n.t("Website permission requests are blocked in the current Servo preview.");
+        permissionBlocked.hidden = false;
+        permissionNoticeTimer = setTimeout(clearPermissionNotice, 5000);
       }),
       listen("browser-focus-address", () => {
         address.focus();
