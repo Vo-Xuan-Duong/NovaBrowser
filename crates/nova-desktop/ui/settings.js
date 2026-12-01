@@ -193,6 +193,9 @@
       ]);
       persisted = { ...fresh };
       fill(persisted);
+      const privateMode = document.documentElement.dataset.privateMode === "true";
+      saveHistory.disabled = privateMode;
+      startup.disabled = privateMode;
       const isServo = engine?.mode === "servo";
       siteSupported = isServo && engine?.running === true;
       siteGroup.hidden = !isServo;
