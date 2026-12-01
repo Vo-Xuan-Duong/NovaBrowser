@@ -190,6 +190,12 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>, private_mode: bool
                 let Some(payload) = line.strip_prefix("NOVA\t") else { continue };
                 if payload.len() > 65536 { continue; }
                 let Ok(event) = serde_json::from_str::<Value>(payload) else { continue };
+                // Fail closed if a stale sidecar ignores the private launch flag.
+                if private_mode && event.get("event").and_then(Value::as_str) == Some("ready") &&
+                    event.get("private_mode").and_then(Value::as_bool) != Some(true) {
+                    fatal = Some("Servo renderer did not confirm private mode".into());
+                    break;
+                }
                 match dispatch_event(&event, &browser) {
                     Ok(true) => { if let Some(tx) = startup.take() { let _ = tx.send(Ok(())); } }
                     Ok(false) => {}
