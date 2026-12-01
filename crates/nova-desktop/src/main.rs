@@ -61,6 +61,8 @@ enum Command {
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoError(String, String),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    ServoPermissionDenied(String),
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoExited(String),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoFocusAddress,
@@ -1089,6 +1091,16 @@ fn engine_thread(
                     tab.id == tab_id && tab.address != "nova://home")
                 {
                     report(&app, None, format!("Navigation error: Servo: {error}"), false);
+                }
+            }
+            #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+            Ok(Command::ServoPermissionDenied(tab_id)) => {
+                // A background or discarded page must not interrupt the active tab.
+                if tab_id == active_id && tabs.iter().any(|tab|
+                    tab.id == tab_id && tab.restore_url.is_none() &&
+                    (tab.address.starts_with("https://") || tab.address.starts_with("http://")))
+                {
+                    let _ = app.emit("browser-permission-denied", tab_id);
                 }
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
