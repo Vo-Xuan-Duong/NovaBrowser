@@ -49,6 +49,7 @@ impl Drop for Process {
 #[derive(Clone)]
 pub struct ServoBridge {
     process: Arc<Mutex<Arc<Process>>>,
+    private_mode: bool,
 }
 impl ServoBridge {
     pub fn is_running(&self) -> bool {
@@ -56,7 +57,7 @@ impl ServoBridge {
     }
 
     pub fn restart(&self, app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<(), String> {
-        let replacement = start(app, browser)?;
+        let replacement = start(app, browser, self.private_mode)?;
         let next = replacement.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
         *self.process.lock().map_err(|_| "Servo process lock poisoned")? = next;
         Ok(())
@@ -153,7 +154,7 @@ fn dispatch_event(msg: &Value, browser: &mpsc::Sender<Command>) -> Result<bool, 
     Ok(false)
 }
 
-pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<ServoBridge, String> {
+pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>, private_mode: bool) -> Result<ServoBridge, String> {
     let parent = app.get_webview_window("main")
         .ok_or("NovaBrowser window unavailable")?
         .hwnd().map_err(|e| e.to_string())?.0 as isize;
@@ -162,8 +163,10 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<ServoBri
     if !binary.is_file() {
         return Err(format!("Missing Servo renderer: {}. Use run-nova-servo.cmd.",binary.display()));
     }
-    let mut child = ProcessCommand::new(&binary)
-        .arg("--parent-hwnd").arg(parent.to_string())
+    let mut launch = ProcessCommand::new(&binary);
+    launch.arg("--parent-hwnd").arg(parent.to_string());
+    if private_mode { launch.arg("--private"); }
+    let mut child = launch
         .stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(Stdio::inherit()).spawn()
         .map_err(|e| format!("Cannot start Servo renderer: {e}"))?;
@@ -207,7 +210,7 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<ServoBri
             }
         }).map_err(|e| e.to_string())?;
     match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(())) => Ok(ServoBridge { process: Arc::new(Mutex::new(process)) }),
+        Ok(Ok(())) => Ok(ServoBridge { process: Arc::new(Mutex::new(process)), private_mode }),
         Ok(Err(error)) => Err(format!("Servo renderer startup failed: {error}")),
         Err(_) => Err("Servo renderer startup timed out; check stderr".into()),
     }
