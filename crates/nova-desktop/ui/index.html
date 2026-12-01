@@ -306,6 +306,18 @@
               <section class="preferences-section" data-settings-panel="privacy" hidden>
                 <div class="preferences-section-intro"><h1>Privacy &amp; data</h1><p>Manage browsing records saved on this computer.</p></div>
                 <div class="preferences-group">
+                  <h2>Resource blocking</h2>
+                  <label class="preferences-row" for="block-trackers-setting">
+                    <span class="preferences-row-text"><strong>Block ads and trackers (experimental)</strong><small>Block requests to a small list of advertising and analytics domains. Servo only.</small></span>
+                    <input class="preferences-switch" id="block-trackers-setting" type="checkbox" />
+                  </label>
+                  <label class="preferences-row" for="blocked-domains-setting">
+                    <span class="preferences-row-text"><strong>Additional blocked domains</strong><small>Enter domain names separated by commas. Subdomains are included.</small></span>
+                    <input id="blocked-domains-setting" type="text" maxlength="4096" spellcheck="false" placeholder="tracker.example, ads.example" />
+                  </label>
+                  <div class="preferences-section-note"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>Reload pages after changing resource blocking. Some websites may not work correctly. Main-frame navigation is not blocked.</div>
+                </div>
+                <div class="preferences-group">
                   <h2>History</h2>
                   <label class="preferences-row" for="save-history-setting">
                     <span class="preferences-row-text"><strong>Save browsing history</strong><small>New page visits are added to your local history when enabled.</small></span>
