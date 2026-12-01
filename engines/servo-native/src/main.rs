@@ -4,7 +4,7 @@
 //! resolve their incompatible ICU native bindings in a single lockfile.
 //! The website engine owns no NovaBrowser chrome, profile or Settings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::cell::RefCell;
 use std::num::NonZeroIsize;
 use std::rc::Rc;
@@ -47,6 +47,7 @@ pub enum Control {
     Layout { top: u32, width: u32, height: u32, visible: bool },
     ResourceBlocking { enabled: bool, extra_domains: String },
     SiteData { request_id: String, action: String, site: Option<String>, offset: usize },
+    Console { request_id: String, tab: String, action: String },
     Shutdown,
 }
 
@@ -167,10 +168,44 @@ impl ResourceBlocking {
     }
 }
 
+// Keep one explicit capture target per renderer, with a hard memory and IPC limit.
+const CONSOLE_LIMIT: usize = 60;
+const CONSOLE_MESSAGE_BYTES: usize = 256;
+#[derive(Default)]
+struct ConsoleCapture {
+    tab: Option<String>,
+    enabled: bool,
+    entries: VecDeque<serde_json::Value>,
+    dropped: u64,
+}
+impl ConsoleCapture {
+    fn reset(&mut self) {
+        self.tab = None;
+        self.enabled = false;
+        self.entries.clear();
+        self.dropped = 0;
+    }
+    fn push(&mut self, tab: &str, level: servo::ConsoleLogLevel, message: &str) {
+        if !self.enabled || self.tab.as_deref() != Some(tab) { return; }
+        let mut safe = String::new();
+        for ch in message.chars() {
+            let ch = if ch.is_control() { ' ' } else { ch };
+            if safe.len() + ch.len_utf8() > CONSOLE_MESSAGE_BYTES { break; }
+            safe.push(ch);
+        }
+        if self.entries.len() >= CONSOLE_LIMIT {
+            self.entries.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.entries.push_back(json!({"level":level,"message":safe}));
+    }
+}
+
 struct Delegate {
     window: Rc<Window>,
     tab: String,
     resource_blocking: Rc<RefCell<ResourceBlocking>>,
+    console: Rc<RefCell<ConsoleCapture>>,
 }
 
 impl servo::WebViewDelegate for Delegate {
@@ -189,6 +224,10 @@ impl servo::WebViewDelegate for Delegate {
     }
     fn notify_crashed(&self, _view: WebView, reason: String, _: Option<String>) {
         emit(json!({"event":"error","tab":self.tab,"message":reason}));
+    }
+
+    fn show_console_message(&self, _view: WebView, level: servo::ConsoleLogLevel, message: String) {
+        self.console.borrow_mut().push(&self.tab, level, &message);
     }
 
     fn load_web_resource(&self, _view: WebView, load: servo::WebResourceLoad) {
@@ -232,6 +271,7 @@ struct State {
     modifiers: ModifiersState,
     composition_active: bool,
     resource_blocking: Rc<RefCell<ResourceBlocking>>,
+    console: Rc<RefCell<ConsoleCapture>>,
 }
 
 impl State {
@@ -250,6 +290,33 @@ impl State {
         }
         self.window.set_visible(self.visible && self.active_page().is_some());
         if self.visible && self.active_page().is_some() { self.window.request_redraw(); }
+    }
+
+    fn console_command(&self, request_id: String, tab: String, action: String) {
+        if request_id.is_empty() || request_id.len() > 128 { return; }
+        let mut capture = self.console.borrow_mut();
+        let result = if !self.pages.contains_key(&tab) {
+            json!({"ok":false,"error":"No live website in this tab"})
+        } else {
+            match action.as_str() {
+                "start" => {
+                    if capture.tab.as_deref() != Some(tab.as_str()) { capture.reset(); }
+                    capture.tab = Some(tab.clone());
+                    capture.enabled = true;
+                }
+                "stop" if capture.tab.as_deref() == Some(tab.as_str()) => capture.enabled = false,
+                "clear" if capture.tab.as_deref() == Some(tab.as_str()) => {
+                    capture.entries.clear();
+                    capture.dropped = 0;
+                }
+                _ => {}
+            }
+            let same_tab = capture.tab.as_deref() == Some(tab.as_str());
+            json!({"ok":true,"enabled":same_tab && capture.enabled,
+                "entries":if same_tab { capture.entries.iter().cloned().collect::<Vec<_>>() } else { Vec::new() },
+                "dropped":if same_tab { capture.dropped } else { 0 }})
+        };
+        emit(json!({"event":"console_result","request_id":request_id,"tab":tab,"action":action,"result":result}));
     }
 
     fn site_data(&self, request_id: String, action: String, site: Option<String>, offset: usize) {
@@ -318,6 +385,7 @@ impl State {
                         window: self.window.clone(),
                         tab: tab.clone(),
                         resource_blocking: self.resource_blocking.clone(),
+                        console: self.console.clone(),
                      });
                     let page = WebViewBuilder::new(&self.engine, self.context.clone())
                         .url(url)
@@ -336,6 +404,9 @@ impl State {
             }
             Control::Close { tab } => {
                 self.pages.remove(&tab);
+                if self.console.borrow().tab.as_deref() == Some(tab.as_str()) {
+                    self.console.borrow_mut().reset();
+                }
                 if self.active.as_ref() == Some(&tab) {
                     self.active = None;
                 }
@@ -366,6 +437,7 @@ impl State {
             Control::SiteData { request_id, action, site, offset } => {
                 self.site_data(request_id, action, site, offset);
             }
+            Control::Console { request_id, tab, action } => self.console_command(request_id, tab, action),
             Control::Shutdown => return true,
         }
         self.engine.spin_event_loop();
@@ -458,6 +530,7 @@ impl ApplicationHandler<Event> for Embedder {
             modifiers: ModifiersState::empty(),
             composition_active: false,
             resource_blocking: Rc::new(RefCell::new(ResourceBlocking::default())),
+            console: Rc::new(RefCell::new(ConsoleCapture::default())),
         });
         emit(json!({"event":"ready","private_mode":self.private_mode}));
     }
@@ -672,6 +745,25 @@ mod protocol_tests {
             assert!(!allowed_web_url(&Url::parse(value).unwrap()));
         }
         assert!(allowed_web_url(&Url::parse("https://example.org/").unwrap()));
+    }
+
+    #[test]
+    fn console_capture_is_opt_in_bounded_and_tab_scoped() {
+        let mut capture = ConsoleCapture::default();
+        capture.push("a", servo::ConsoleLogLevel::Log, "ignored");
+        assert!(capture.entries.is_empty());
+        capture.tab = Some("a".into());
+        capture.enabled = true;
+        capture.push("b", servo::ConsoleLogLevel::Log, "ignored");
+        assert!(capture.entries.is_empty());
+        for _ in 0..=CONSOLE_LIMIT {
+            capture.push("a", servo::ConsoleLogLevel::Warn, &"é".repeat(200));
+        }
+        assert_eq!(capture.entries.len(), CONSOLE_LIMIT);
+        assert_eq!(capture.dropped, 1);
+        assert!(capture.entries[0]["message"].as_str().unwrap().len() <= CONSOLE_MESSAGE_BYTES);
+        capture.reset();
+        assert!(capture.entries.is_empty() && !capture.enabled);
     }
 
     #[test]
