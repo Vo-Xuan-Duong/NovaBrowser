@@ -14,6 +14,9 @@
     const saveHistory = document.getElementById("save-history-setting");
     const showHome = document.getElementById("show-home-setting");
     const showBookmarks = document.getElementById("show-bookmarks-setting");
+    const memorySaver = document.getElementById("memory-saver-setting");
+    const sleepMinutes = document.getElementById("sleep-minutes-setting");
+    const sleepExclusions = document.getElementById("sleep-exclusions-setting");
     const language = document.getElementById("language-setting");
     const error = document.getElementById("settings-error");
     const feedback = document.getElementById("settings-feedback");
@@ -35,7 +38,7 @@
     const labels = {
       general: "General", appearance: "Appearance", language: "Language & region",
       search: "Search engine", tabs: "Tabs",
-      privacy: "Privacy & data", about: "About NovaBrowser",
+      performance: "Performance", privacy: "Privacy & data", about: "About NovaBrowser",
     };
     let persisted = null;
     let pending = false;
@@ -69,6 +72,9 @@
         showHomeButton: showHome.checked,
         showBookmarksBar: showBookmarks.checked,
         language: language.value,
+        memorySaver: memorySaver.checked,
+        sleepMinutes: Number(sleepMinutes.value),
+        sleepExclusions: sleepExclusions.value.trim(),
       };
     }
 
@@ -99,6 +105,11 @@
       showHome.checked = settings.showHomeButton === true;
       showBookmarks.checked = settings.showBookmarksBar === true;
       language.value = ["system", "en", "vi"].includes(settings.language) ? settings.language : "system";
+      memorySaver.checked = settings.memorySaver === true;
+      const minutes = settings.sleepMinutes || 30;
+      if (![...sleepMinutes.options].some(option => Number(option.value) === minutes)) sleepMinutes.add(new Option(String(minutes), String(minutes)));
+      sleepMinutes.value = String(minutes);
+      sleepExclusions.value = settings.sleepExclusions || "";
       i18n.setLanguage(language.value);
       homepage.removeAttribute("aria-invalid");
       error.hidden = true;
@@ -234,9 +245,10 @@
         onChange();
       });
     }
-    for (const control of [homepage, startup, newTab, searchEngine, saveHistory, showHome, showBookmarks]) {
+    for (const control of [homepage, startup, newTab, searchEngine, saveHistory, showHome, showBookmarks, memorySaver, sleepMinutes, sleepExclusions]) {
       control.addEventListener("change", onChange);
     }
+    sleepExclusions.addEventListener("input", onChange);
     homepage.addEventListener("input", () => {
       homepage.removeAttribute("aria-invalid");
       onChange();
