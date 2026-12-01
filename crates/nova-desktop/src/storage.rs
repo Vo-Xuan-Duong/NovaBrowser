@@ -42,6 +42,8 @@ pub struct BrowserSettings {
     pub memory_saver: bool,
     pub sleep_minutes: u32,
     pub sleep_exclusions: String,
+    pub block_trackers: bool,
+    pub blocked_domains: String,
 }
 
 impl Default for BrowserSettings {
@@ -59,6 +61,8 @@ impl Default for BrowserSettings {
             memory_saver: false,
             sleep_minutes: 30,
             sleep_exclusions: String::new(),
+            block_trackers: false,
+            blocked_domains: String::new(),
         }
     }
 }
@@ -85,6 +89,7 @@ impl BrowserSettings {
         }
         self.sleep_minutes = self.sleep_minutes.clamp(5, 120);
         self.sleep_exclusions = self.sleep_exclusions.chars().take(4096).collect();
+        self.blocked_domains = self.blocked_domains.chars().take(4096).collect();
         self.homepage = if self.homepage.len() <= MAX_SESSION_URL_LENGTH {
             normalize_address_with_search(&self.homepage, &self.search_engine)
                 .unwrap_or_else(|_| BrowserSettings::default().homepage)
@@ -351,6 +356,8 @@ mod tests {
             memory_saver: true,
             sleep_minutes: 10,
             sleep_exclusions: "example.org".into(),
+            block_trackers: true,
+            blocked_domains: "tracker.example".into(),
         };
         store.save_settings(changed.clone()).unwrap();
         let recovered = BrowserDataStore::load(path.clone());
@@ -362,6 +369,8 @@ mod tests {
     fn memory_saver_defaults_and_limits() {
         let legacy: BrowserSettings = serde_json::from_str("{}").unwrap();
         assert!(!legacy.memory_saver);
+        assert!(!legacy.block_trackers);
+        assert!(legacy.blocked_domains.is_empty());
         assert_eq!(legacy.sleep_minutes, 30);
         assert_eq!(BrowserSettings { sleep_minutes: 0, ..legacy.clone() }.sanitized().sleep_minutes, 5);
         assert_eq!(BrowserSettings { sleep_minutes: 999, ..legacy }.sanitized().sleep_minutes, 120);
