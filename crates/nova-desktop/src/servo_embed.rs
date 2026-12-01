@@ -46,15 +46,23 @@ impl Drop for Process {
 
 #[derive(Clone)]
 pub struct ServoBridge {
-    process: Arc<Process>,
+    process: Arc<Mutex<Arc<Process>>>,
 }
 impl ServoBridge {
     pub fn is_running(&self) -> bool {
-        self.process.alive.load(Ordering::Acquire)
+        self.process.lock().map(|p| p.alive.load(Ordering::Acquire)).unwrap_or(false)
+    }
+
+    pub fn restart(&self, app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<(), String> {
+        let replacement = start(app, browser)?;
+        let next = replacement.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
+        *self.process.lock().map_err(|_| "Servo process lock poisoned")? = next;
+        Ok(())
     }
 
     pub fn send(&self, command: Control) -> Result<(), String> {
-        if !self.process.alive.load(Ordering::Acquire) {
+        let process = self.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
+        if !process.alive.load(Ordering::Acquire) {
             return Err("Servo rendering process is not running".into());
         }
         let msg = match command {
@@ -69,7 +77,7 @@ impl ServoBridge {
             }),
             Control::Shutdown => json!({"op":"shutdown"}),
         };
-        let mut stdin = self.process.stdin.lock()
+        let mut stdin = process.stdin.lock()
             .map_err(|_| "Servo command pipe was poisoned".to_string())?;
         let mut bytes = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
         if bytes.len() > 65536 {
@@ -78,7 +86,7 @@ impl ServoBridge {
         bytes.push(b'\n');
         stdin.write_all(&bytes).and_then(|_| stdin.flush())
             .map_err(|e| {
-                self.process.alive.store(false, Ordering::Release);
+                process.alive.store(false, Ordering::Release);
                 format!("Servo command pipe unavailable: {e}")
             })
     }
@@ -186,7 +194,7 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<ServoBri
             }
         }).map_err(|e| e.to_string())?;
     match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(())) => Ok(ServoBridge { process }),
+        Ok(Ok(())) => Ok(ServoBridge { process: Arc::new(Mutex::new(process)) }),
         Ok(Err(error)) => Err(format!("Servo renderer startup failed: {error}")),
         Err(_) => Err("Servo renderer startup timed out; check stderr".into()),
     }
