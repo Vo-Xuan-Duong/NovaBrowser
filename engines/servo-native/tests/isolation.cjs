@@ -41,7 +41,7 @@ for (const [op, variant] of [
   ["navigate", "Navigate"], ["select", "Select"],
   ["close", "Close"], ["back", "Back"],
   ["forward", "Forward"], ["reload", "Reload"],
-  ["layout", "Layout"], ["resource_blocking", "ResourceBlocking"], ["site_data", "SiteData"], ["shutdown", "Shutdown"],
+  ["layout", "Layout"], ["resource_blocking", "ResourceBlocking"], ["site_data", "SiteData"], ["console", "Console"], ["shutdown", "Shutdown"],
 ]) {
   assert.ok(adapter.includes('"op":"' + op + '"'),
     "Browser must serialize " + op);
@@ -168,4 +168,23 @@ assert.match(ui, /invoke\("browser_is_private"\)/);
 assert.match(ui, /call\("browser_open_private"\)/);
 assert.match(settingsUi, /saveHistory\.disabled = privateMode/);
 assert.match(locale, /"Private window": "Cửa sổ ẩn danh"/);
+// Developer capture must remain opt-in, bounded, and isolated by tab.
+const iconRegistry = load("crates/nova-desktop/ui/icons.js");
+assert.match(renderer, /const CONSOLE_LIMIT: usize = 60;/);
+assert.match(renderer, /const CONSOLE_MESSAGE_BYTES: usize = 256;/);
+assert.match(renderer, /!self\.enabled \|\| self\.tab\.as_deref\(\) != Some\(tab\)/);
+assert.match(renderer, /self\.entries\.pop_front\(\)/);
+assert.match(renderer, /fn show_console_message\(/);
+assert.match(renderer, /self\.console\.borrow_mut\(\)\.reset\(\)/);
+assert.match(adapter, /"console_result"/);
+assert.match(browser, /fn browser_console\(/);
+assert.match(browser, /app\.emit\("browser-console-result", result\)/);
+assert.match(html, /data-settings-panel="developer"/);
+assert.match(settingsUi, /payload\.tab !== tab\.id/);
+assert.match(settingsUi, /generation !== consoleGeneration/);
+assert.match(settingsUi, /message\.textContent = entry\.message/);
+assert.match(settingsUi, /result\.entries\.slice\(-60\)/);
+assert.match(settingsUi, /consoleOutput\.replaceChildren\(\)/);
+assert.match(locale, /"Developer tools": "Công cụ nhà phát triển"/);
+assert.match(iconRegistry, /"terminal":/);
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");
