@@ -1446,3 +1446,10 @@ button { color: inherit; }
   padding: 3px 7px;
 }
 .permission-blocked[hidden] { display: none !important; }
+
+.site-data-list { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; margin: 0 12px 10px; }
+.site-data-list .preferences-row-text strong { overflow-wrap: anywhere; }
+.site-data-pagination { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px 12px; font-size: 12px; }
+.site-data-pagination[hidden], .site-data-list[hidden], #site-data-group[hidden] { display: none !important; }
+.site-data-empty, .site-data-message { font-size: 12px; margin: 10px 14px; color: var(--chrome-muted); }
+.site-data-message:empty { display: none; }
