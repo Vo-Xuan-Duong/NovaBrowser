@@ -22,6 +22,8 @@ assert.match(main, /tab\.restore_url = Some\(tab\.address\.clone\(\)\)/,
   "Retain the URL for lazy reactivation");
 assert.match(main, /bridge\.send\(servo_embed::Control::Close \{ tab: id\.clone\(\) \}\)/,
   "Release the native WebView on sleep");
+assert.match(main, /active_id = tabs\[next_index\]\.id\.clone\(\);\s*publish_active_tab[^\n]*\n[^\n]*\n\s*if let Some\(url\) = tabs\[next_index\]\.restore_url\.take\(\)/,
+  "Closing the active tab must restore its sleeping neighbor");
 assert.match(main, /tab\.restore_url\.take\(\)/,
   "Awakening a tab reuses normal lazy session restore");
 assert.match(main, /if tab\.restore_url\.is_some\(\) \{ continue; \}/,
