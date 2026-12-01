@@ -46,6 +46,7 @@ pub enum Control {
     Reload { tab: String },
     Layout { top: u32, width: u32, height: u32, visible: bool },
     ResourceBlocking { enabled: bool, extra_domains: String },
+    SiteData { request_id: String, action: String, site: Option<String>, offset: usize },
     Shutdown,
 }
 
@@ -250,6 +251,54 @@ impl State {
         if self.visible && self.active_page().is_some() { self.window.request_redraw(); }
     }
 
+    fn site_data(&self, request_id: String, action: String, site: Option<String>, offset: usize) {
+        if request_id.is_empty() || request_id.len() > 128 { return; }
+        let manager = self.engine.site_data_manager();
+        let types = servo::StorageType::Cookies | servo::StorageType::Local | servo::StorageType::Session;
+        let result = match action.as_str() {
+            "list" => {
+                let sites = manager.site_data(types);
+                let total = sites.len();
+                let entries: Vec<_> = sites.iter().skip(offset).take(100).map(|site| {
+                    let flags = site.storage_types();
+                    json!({"name":site.name(),
+                        "cookies":flags.contains(servo::StorageType::Cookies),
+                        "local":flags.contains(servo::StorageType::Local),
+                        "session":flags.contains(servo::StorageType::Session)})
+                }).collect();
+                json!({"ok":true,"entries":entries,"total":total,"offset":offset})
+            }
+            "clear_site" => {
+                if let Some(site) = site.filter(|s| !s.is_empty() && s.len() <= 253) {
+                    // Accept only a site returned by the engine's own registry.
+                    if manager.site_data(types).iter().any(|entry| entry.name() == site) {
+                        manager.clear_site_data(&[site.as_str()], types);
+                        json!({"ok":true})
+                    } else {
+                        json!({"ok":false,"error":"Site data not found"})
+                    }
+                } else {
+                    json!({"ok":false,"error":"Invalid site"})
+                }
+            }
+            "clear_cookies" => {
+                // Synchronous API waits for both cookie stores to respond.
+                manager.clear_cookies(None);
+                json!({"ok":true})
+            }
+            "clear_session_cookies" => {
+                manager.clear_session_cookies(None);
+                json!({"ok":true})
+            }
+            "clear_cache" => {
+                self.engine.network_manager().clear_cache();
+                json!({"ok":true})
+            }
+            _ => json!({"ok":false,"error":"Unknown site data operation"}),
+        };
+        emit(json!({"event":"site_data_result","request_id":request_id,"action":action,"result":result}));
+    }
+
     fn control(&mut self, control: Control) -> bool {
         match control {
             Control::Navigate { tab, url } => {
@@ -312,6 +361,9 @@ impl State {
             }
             Control::ResourceBlocking { enabled, extra_domains } => {
                 self.resource_blocking.borrow_mut().configure(enabled, &extra_domains);
+            }
+            Control::SiteData { request_id, action, site, offset } => {
+                self.site_data(request_id, action, site, offset);
             }
             Control::Shutdown => return true,
         }
@@ -611,6 +663,14 @@ mod protocol_tests {
             assert!(!allowed_web_url(&Url::parse(value).unwrap()));
         }
         assert!(allowed_web_url(&Url::parse("https://example.org/").unwrap()));
+    }
+
+    #[test]
+    fn decodes_site_data_request() {
+        let command: Control = serde_json::from_str(
+            r#"{"op":"site_data","request_id":"site-1","action":"list","site":null,"offset":100}"#
+        ).unwrap();
+        assert!(matches!(command, Control::SiteData { offset: 100, action, .. } if action == "list"));
     }
 
     #[test]
