@@ -41,7 +41,7 @@ for (const [op, variant] of [
   ["navigate", "Navigate"], ["select", "Select"],
   ["close", "Close"], ["back", "Back"],
   ["forward", "Forward"], ["reload", "Reload"],
-  ["layout", "Layout"], ["resource_blocking", "ResourceBlocking"], ["shutdown", "Shutdown"],
+  ["layout", "Layout"], ["resource_blocking", "ResourceBlocking"], ["site_data", "SiteData"], ["shutdown", "Shutdown"],
 ]) {
   assert.ok(adapter.includes('"op":"' + op + '"'),
     "Browser must serialize " + op);
@@ -130,4 +130,24 @@ assert.match(settingsUi, /blockTrackers: blockTrackers\.checked/);
 assert.match(settingsUi, /blockedDomains: blockedDomains\.value\.trim\(\)/);
 assert.match(locale, /"Resource blocking": "Chặn tài nguyên"/);
 assert.doesNotThrow(() => new Function(settingsUi));
+// Site data responses expose site names and storage categories, not cookie contents.
+assert.match(renderer, /self\.engine\.site_data_manager\(\)/);
+assert.match(renderer, /manager\.site_data\(types\)/);
+assert.match(renderer, /manager\.clear_site_data\(&\[site\.as_str\(\)\], types\)/);
+assert.match(renderer, /manager\.clear_cookies\(None\)/);
+assert.match(renderer, /manager\.clear_session_cookies\(None\)/);
+assert.match(renderer, /self\.engine\.network_manager\(\)\.clear_cache\(\)/);
+assert.match(renderer, /sites\.iter\(\)\.skip\(offset\)\.take\(100\)/);
+assert.match(adapter, /"site_data_result"/);
+assert.match(browser, /fn browser_site_data\(/);
+assert.match(browser, /app\.emit\("browser-site-data-result", result\)/);
+assert.match(html, /id="site-data-list"/);
+assert.match(html, /id="site-data-clear-cache"/);
+assert.match(settingsUi, /payload\?\.request_id !== requestId \|\| payload\.action !== action/);
+assert.match(settingsUi, /window\.confirm\(confirmations\[action\]\)/);
+assert.match(settingsUi, /title\.textContent = entry\.name/);
+assert.match(settingsUi, /if \(unsubscribe\) unsubscribe\(\)/);
+assert.match(locale, /"Website data": "Dữ liệu website"/);
+assert.doesNotMatch(renderer, /cookies_for_url\(/,
+  "Do not export cookie values to browser chrome");
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");
