@@ -96,7 +96,8 @@ fn main() {
         }
         let _ = input_proxy.send_event(Event::Control(Control::Shutdown));
     });
-    let mut app = Embedder { parent, proxy, state: None };
+    let private_mode = args.any(|arg| arg == "--private");
+    let mut app = Embedder { parent, proxy, state: None, private_mode };
     if let Err(error) = event_loop.run_app(&mut app) {
         emit(json!({"event":"fatal","message":format!("Servo event loop: {error}")}));
     }
@@ -382,6 +383,7 @@ impl State {
 
 struct Embedder {
     parent: isize,
+    private_mode: bool,
     proxy: EventLoopProxy<Event>,
     state: Option<State>,
 }
@@ -439,9 +441,16 @@ impl ApplicationHandler<Event> for Embedder {
             }
         };
         let _ = context.make_current();
-        let engine = ServoBuilder::default()
-            .event_loop_waker(Box::new(Wake(self.proxy.clone())))
-            .build();
+        let mut builder = ServoBuilder::default()
+            .event_loop_waker(Box::new(Wake(self.proxy.clone())));
+        if self.private_mode {
+            builder = builder.opts(servo::Opts {
+                temporary_storage: true,
+                config_dir: None,
+                ..servo::Opts::default()
+            });
+        }
+        let engine = builder.build();
         self.state = Some(State {
             window, context, engine,
             pages: HashMap::new(), active: None, visible: false,
