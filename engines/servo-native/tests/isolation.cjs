@@ -150,4 +150,22 @@ assert.match(settingsUi, /if \(unsubscribe\) unsubscribe\(\)/);
 assert.match(locale, /"Website data": "Dữ liệu website"/);
 assert.doesNotMatch(renderer, /cookies_for_url\(/,
   "Do not export cookie values to browser chrome");
+// Private windows use a separate browser and renderer process, never the normal profile.
+assert.match(storage, /pub fn private\(\) -> Self/);
+assert.match(storage, /Self \{ path: None, data: Mutex::new\(data\) \}/);
+assert.match(storage, /fn save\(&self, data: &BrowserData\)[\s\S]*?let Some\(path\) = self\.path\.as_ref\(\) else \{ return Ok\(\(\)\) \}/);
+assert.match(storage, /fn record_visit\([^\n]*\n\s*if self\.is_private\(\) \{ return Ok\(\(\)\); \}/);
+assert.match(storage, /fn save_session\([^\n]*\n\s*if self\.is_private\(\) \{ return Ok\(\(\)\); \}/);
+assert.match(browser, /if private_mode \{\s*BrowserDataStore::private\(\)/);
+assert.match(browser, /std::process::Command::new\(executable\)\.arg\("--private"\)\.spawn\(\)/);
+assert.match(adapter, /start\(app, browser, self\.private_mode\)/);
+assert.match(adapter, /if private_mode \{ launch\.arg\("--private"\); \}/);
+assert.match(adapter, /Servo renderer did not confirm private mode/);
+assert.match(renderer, /temporary_storage: true,\s*config_dir: None/);
+assert.match(renderer, /"private_mode":self\.private_mode/);
+assert.match(html, /id="private-window-label"/);
+assert.match(ui, /invoke\("browser_is_private"\)/);
+assert.match(ui, /call\("browser_open_private"\)/);
+assert.match(settingsUi, /saveHistory\.disabled = privateMode/);
+assert.match(locale, /"Private window": "Cửa sổ ẩn danh"/);
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");
