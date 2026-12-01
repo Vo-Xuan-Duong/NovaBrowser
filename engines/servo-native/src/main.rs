@@ -171,6 +171,7 @@ impl State {
     fn show_active(&self) {
         for (id, page) in &self.pages {
             if self.visible && self.active.as_ref() == Some(id) {
+                page.resize(self.window.inner_size());
                 page.show();
             } else {
                 page.hide();
@@ -210,7 +211,7 @@ impl State {
                 self.show_active();
             }
             Control::Select { tab } => {
-                self.active = Some(tab);
+                self.active = self.pages.contains_key(&tab).then_some(tab);
                 self.show_active();
             }
             Control::Close { tab } => {
@@ -246,8 +247,10 @@ impl State {
     }
 
     fn input(&self, event: InputEvent) {
-        if let Some(page) = self.active_page() {
-            page.notify_input_event(event);
+        if self.visible {
+            if let Some(page) = self.active_page() {
+                page.notify_input_event(event);
+            }
         }
     }
 }
