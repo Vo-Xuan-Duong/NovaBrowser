@@ -39,6 +39,8 @@
   "Browser controls": "Điều khiển trình duyệt",
   "Browser engine": "Engine trình duyệt",
   "Tab actions": "Thao tác tab",
+  "Permission blocked": "Quyền bị chặn",
+  "Website permission requests are blocked in the current Servo preview.": "Yêu cầu cấp quyền của website bị chặn trong bản thử nghiệm Servo hiện tại.",
   "Sleep tab": "Cho tab ngủ",
   "Wake tab": "Đánh thức tab",
   "Sleeping tab — opens when selected": "Tab đang ngủ — sẽ tải lại khi được chọn",
