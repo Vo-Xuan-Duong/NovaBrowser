@@ -184,6 +184,7 @@
             <button class="preferences-nav-item" type="button" data-settings-section="language"><span class="icon-slot" data-icon="globe" aria-hidden="true"></span>Language &amp; region</button>
             <button class="preferences-nav-item" type="button" data-settings-section="search"><span class="icon-slot" data-icon="search" aria-hidden="true"></span>Search engine</button>
             <button class="preferences-nav-item" type="button" data-settings-section="tabs"><span class="icon-slot" data-icon="list" aria-hidden="true"></span>Tabs</button>
+            <button class="preferences-nav-item" type="button" data-settings-section="performance"><span class="icon-slot" data-icon="list" aria-hidden="true"></span>Performance</button>
             <button class="preferences-nav-item" type="button" data-settings-section="privacy"><span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span>Privacy &amp; data</button>
             <div class="preferences-sidebar-divider" aria-hidden="true"></div>
             <button class="preferences-nav-item" type="button" data-settings-section="about"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>About NovaBrowser</button>
@@ -292,6 +293,15 @@
                 </div>
               </section>
 
+              <section class="preferences-section" data-settings-panel="performance" hidden>
+                <div class="preferences-section-intro"><h1>Performance</h1><p>Reduce memory usage of inactive website tabs.</p></div>
+                <div class="preferences-group">
+                  <h2>Memory Saver</h2>
+                  <label class="preferences-row" for="memory-saver-setting"><span class="preferences-row-text"><strong>Automatically sleep inactive tabs</strong><small>Native Servo only. Unsaved forms and media may be interrupted.</small></span><input class="preferences-switch" id="memory-saver-setting" type="checkbox" /></label>
+                  <label class="preferences-row" for="sleep-minutes-setting"><span class="preferences-row-text"><strong>Inactivity timeout</strong></span><select id="sleep-minutes-setting"><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option><option value="120">120 minutes</option></select></label>
+                  <label class="preferences-row" for="sleep-exclusions-setting"><span class="preferences-row-text"><strong>Always keep these sites active</strong><small>Enter domains separated by commas or spaces.</small></span><input id="sleep-exclusions-setting" type="text" maxlength="4096" placeholder="example.com" /></label>
+                </div>
+              </section>
               <section class="preferences-section" data-settings-panel="privacy" hidden>
                 <div class="preferences-section-intro"><h1>Privacy &amp; data</h1><p>Manage browsing records saved on this computer.</p></div>
                 <div class="preferences-group">
