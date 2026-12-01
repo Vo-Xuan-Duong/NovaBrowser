@@ -1414,7 +1414,7 @@ fn browser_save_settings(
         blocked_domains: blocked_domains.unwrap_or(previous.blocked_domains),
     }.sanitized();
     state.browser_data.save_settings(settings.clone())?;
-    Ok(settings)
+    Ok(state.browser_data.settings())
 }
 
 #[derive(Serialize)]
@@ -1519,15 +1519,43 @@ fn browser_surface_layout(app: AppHandle, top: f64, visible: bool) -> Result<(),
     Ok(())
 }
 
+#[tauri::command]
+fn browser_is_private(state: State<'_, EngineState>) -> bool {
+    state.browser_data.is_private()
+}
+
+#[tauri::command]
+fn browser_open_private() -> Result<(), String> {
+    if !cfg!(all(feature = "servo-embed", target_os = "windows")) {
+        return Err("Private browsing requires Servo".into());
+    }
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(executable).arg("--private").spawn()
+        .map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let private_mode = std::env::args().any(|arg| arg == "--private");
+    if private_mode && !cfg!(all(feature = "servo-embed", target_os = "windows")) {
+        return Err(std::io::Error::other("Private browsing requires Servo").into());
+    }
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let (sender, receiver) = mpsc::channel();
-            let data_path = app.path().app_local_data_dir()?.join("browser-data.json");
-            let browser_data = Arc::new(BrowserDataStore::load(data_path));
+            let browser_data = Arc::new(if private_mode {
+                BrowserDataStore::private()
+            } else {
+                let data_path = app.path().app_local_data_dir()?.join("browser-data.json");
+                BrowserDataStore::load(data_path)
+            });
+            if private_mode {
+                if let Some(window) = app.get_webview_window("main") {
+                    window.set_title("NovaBrowser — Private window")?;
+                }
+            }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             {
-                let bridge = servo_embed::start(app.handle(), sender.clone())
+                let bridge = servo_embed::start(app.handle(), sender.clone(), private_mode)
                     .map_err(std::io::Error::other)?;
                 app.manage(bridge);
             }
@@ -1576,6 +1604,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             browser_get_settings,
             browser_save_settings,
             browser_site_data,
+            browser_is_private,
+            browser_open_private,
             browser_get_engine_mode,
             browser_get_engine_info,
             browser_surface_layout
