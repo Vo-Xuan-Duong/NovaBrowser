@@ -116,6 +116,14 @@ impl EventLoopWaker for Wake {
     }
 }
 
+fn allowed_web_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.as_str().len() <= 4096
+}
+
 struct Delegate {
     window: Rc<Window>,
     tab: String,
@@ -142,7 +150,7 @@ impl servo::WebViewDelegate for Delegate {
     fn request_navigation(&self, _view: WebView, request: NavigationRequest) {
         // A remote document must not navigate its view to privileged local
         // schemes. In particular, file:// must never become a browser tab.
-        if matches!(request.url.scheme(), "http" | "https")
+        if allowed_web_url(&request.url)
             || request.url.as_str() == "about:blank"
         {
             request.allow();
@@ -186,7 +194,7 @@ impl State {
         match control {
             Control::Navigate { tab, url } => {
                 let url = match Url::parse(&url) {
-                    Ok(url) if matches!(url.scheme(), "http" | "https") => url,
+                    Ok(url) if allowed_web_url(&url) => url,
                     _ => {
                         emit(json!({"event":"error","tab":tab,
                             "message":"Blocked or invalid website URL"}));
@@ -515,6 +523,14 @@ impl ApplicationHandler<Event> for Embedder {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+    #[test]
+    fn rejects_privileged_and_credential_bearing_urls() {
+        for value in ["file:///C:/Windows", "nova://settings", "https://user:secret@example.org/", "https://user@example.org/"] {
+            assert!(!allowed_web_url(&Url::parse(value).unwrap()));
+        }
+        assert!(allowed_web_url(&Url::parse("https://example.org/").unwrap()));
+    }
+
     #[test]
     fn decodes_browser_commands_without_running_a_window() {
         let command = serde_json::from_str::<Control>(
