@@ -63,6 +63,8 @@ enum Command {
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoPermissionDenied(String),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    ServoSiteData(serde_json::Value),
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoExited(String),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoFocusAddress,
@@ -1106,6 +1108,10 @@ fn engine_thread(
                 }
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+            Ok(Command::ServoSiteData(result)) => {
+                let _ = app.emit("browser-site-data-result", result);
+            }
+            #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             Ok(Command::ServoPermissionDenied(tab_id)) => {
                 // A background or discarded page must not interrupt the active tab.
                 if tab_id == active_id && tabs.iter().any(|tab|
@@ -1437,6 +1443,38 @@ fn browser_get_engine_info(app: AppHandle) -> EngineInfo {
     }
 }
 
+/// Sends a bounded site-data operation to the renderer. Results carry a
+/// correlation ID and are delivered only to the trusted browser chrome.
+#[tauri::command]
+fn browser_site_data(app: AppHandle, request_id: String, action: String,
+    site: Option<String>, offset: Option<usize>) -> Result<(), String> {
+    if request_id.is_empty() || request_id.len() > 128 ||
+        !request_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("Invalid request ID".into());
+    }
+    if !matches!(action.as_str(), "list" | "clear_site" | "clear_cookies" |
+        "clear_session_cookies" | "clear_cache") {
+        return Err("Unknown site data operation".into());
+    }
+    if action == "clear_site" && !site.as_ref().is_some_and(|s|
+        !s.is_empty() && s.len() <= 253 && !s.chars().any(char::is_control)) {
+        return Err("Invalid site".into());
+    }
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    {
+        app.try_state::<servo_embed::ServoBridge>()
+            .ok_or("Servo renderer unavailable")?
+            .send(servo_embed::Control::SiteData {
+                request_id, action, site, offset: offset.unwrap_or(0),
+            })
+    }
+    #[cfg(not(all(feature = "servo-embed", target_os = "windows")))]
+    {
+        let _ = (app, request_id, action, site, offset);
+        Err("Site data management requires Servo".into())
+    }
+}
+
 #[tauri::command]
 fn browser_get_engine_mode() -> &'static str {
     if cfg!(all(feature = "servo-embed", target_os = "windows")) {
@@ -1537,6 +1575,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             browser_clear_history,
             browser_get_settings,
             browser_save_settings,
+            browser_site_data,
             browser_get_engine_mode,
             browser_get_engine_info,
             browser_surface_layout
