@@ -541,6 +541,8 @@ fn engine_thread(
     let mut next_tab_id = tabs.len() as u64 + 1;
     let mut recently_closed: Vec<SessionTab> = Vec::new();
     let mut frontend_ready = false;
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    let mut last_recovery: Option<std::time::Instant> = None;
 
     loop {
         match commands.recv_timeout(Duration::from_millis(500)) {
@@ -999,7 +1001,34 @@ fn engine_thread(
                     publish_buttons(&app, tab);
                 }
                 persist_session(&browser_data, &tabs, &active_id);
-                report(&app, None, format!("Navigation error: Servo renderer exited: {reason}. Restart NovaBrowser to restore your session."), false);
+                for tab in &mut tabs {
+                    tab.servo_home_back = None;
+                    tab.servo_home_forward = false;
+                    if tab.address.starts_with("http://") || tab.address.starts_with("https://") {
+                        tab.restore_url = Some(tab.address.clone());
+                    }
+                }
+                publish_tab_list(&app, &tabs, &active_id);
+                // Limit restart attempts to avoid a tight crash loop.
+                if last_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60)) {
+                    report(&app, None, format!("Navigation error: Servo repeatedly exited: {reason}. Restart NovaBrowser."), false);
+                    continue;
+                }
+                last_recovery = Some(std::time::Instant::now());
+                if let (Some(bridge), Some(state)) = (app.try_state::<servo_embed::ServoBridge>(), app.try_state::<EngineState>()) {
+                    match bridge.restart(&app, state.commands.clone()) {
+                        Ok(()) => {
+                            publish_active_tab(&app, &mut tabs, &active_id, viewport);
+                            if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
+                                if let Some(url) = tab.restore_url.take() {
+                                    navigate(tab, &runtime, viewport, &app, &browser_data, &url, None);
+                                }
+                            }
+                            publish_tab_list(&app, &tabs, &active_id);
+                        }
+                        Err(error) => report(&app, None, format!("Navigation error: Servo recovery failed: {error}"), false),
+                    }
+                }
             }
             Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 persist_session(&browser_data, &tabs, &active_id);
