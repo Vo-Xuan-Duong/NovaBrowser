@@ -213,6 +213,7 @@
 
   const settingsView = window.NovaSettings.create({
     invoke,
+    getConsoleTab: () => /^https?:\/\//i.test(currentTabAddress) ? { id: activeTabId, address: currentTabAddress } : null,
     onOpen() {
       clearPermissionNotice();
       closeLibrary();
