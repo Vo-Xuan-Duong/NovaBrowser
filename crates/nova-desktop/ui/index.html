@@ -196,6 +196,7 @@
             <button class="preferences-nav-item" type="button" data-settings-section="performance"><span class="icon-slot" data-icon="list" aria-hidden="true"></span>Performance</button>
             <button class="preferences-nav-item" type="button" data-settings-section="privacy"><span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span>Privacy &amp; data</button>
             <div class="preferences-sidebar-divider" aria-hidden="true"></div>
+            <button class="preferences-nav-item" type="button" data-settings-section="developer"><span class="icon-slot" data-icon="terminal" aria-hidden="true"></span>Developer tools</button>
             <button class="preferences-nav-item" type="button" data-settings-section="about"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>About NovaBrowser</button>
           </nav>
           <p class="preferences-sidebar-footer">NovaBrowser 0.1.0 <span>·</span> Desktop preview</p>
@@ -372,6 +373,27 @@
                 </div>
                 <p id="settings-history-message" class="preferences-message" role="status" aria-live="polite"></p>
                 <div class="preferences-section-note"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>Deleting history does not remove cookies or other site data. Website permission requests are blocked in this engine preview.</div>
+              </section>
+
+              <section class="preferences-section" data-settings-panel="developer" hidden>
+                <div class="preferences-section-intro"><h1>Developer tools</h1><p>Inspect console messages from the current website using Servo.</p></div>
+                <div class="preferences-group">
+                  <h2>Website console</h2>
+                  <div class="preferences-row">
+                    <span class="preferences-row-text"><strong id="developer-console-target">No live website</strong><small id="developer-console-status">Capture is off.</small></span>
+                    <button type="button" id="developer-console-start" class="preferences-secondary-action">Start capture</button>
+                    <button type="button" id="developer-console-stop" class="preferences-secondary-action">Stop capture</button>
+                  </div>
+                  <div class="preferences-row">
+                    <label for="developer-console-level">Log level</label>
+                    <select id="developer-console-level"><option value="all">All levels</option><option value="error">Errors</option><option value="warn">Warnings</option><option value="info">Info</option><option value="debug">Debug</option><option value="log">Log</option></select>
+                    <button type="button" id="developer-console-refresh" class="preferences-secondary-action">Refresh</button>
+                    <button type="button" id="developer-console-clear" class="preferences-secondary-action">Clear console</button>
+                  </div>
+                  <div id="developer-console-output" class="developer-console-output" role="log" aria-label="Website console"></div>
+                  <p id="developer-console-message" class="site-data-message" role="status" aria-live="polite"></p>
+                  <div class="preferences-section-note"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>Capture one live tab at a time. Start capture, return to browsing, then reopen this panel and refresh. Only the latest 60 messages are kept in memory. Logs may contain sensitive data.</div>
+                </div>
               </section>
 
               <section class="preferences-section" data-settings-panel="about" hidden>
