@@ -15,7 +15,7 @@ use serde_json::json;
 compile_error!("The native Servo child-window helper currently supports Windows only.");
 
 use servo::{
-    InputEvent, Key, KeyState, KeyboardEvent, MouseButton, NavigationRequest,
+    CompositionEvent, CompositionState, ImeEvent, InputEvent, Key, KeyState, KeyboardEvent, MouseButton, NavigationRequest,
     MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext,
     Servo, ServoBuilder, WebView, WebViewBuilder, WheelDelta, WheelEvent,
     WheelMode, WindowRenderingContext,
@@ -25,7 +25,7 @@ use url::Url;
 use webrender_api::units::DevicePoint;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, KeyCode, ModifiersState, PhysicalKey};
 use winit::raw_window_handle::{
@@ -161,6 +161,7 @@ struct State {
     visible: bool,
     cursor: DevicePoint,
     modifiers: ModifiersState,
+    composition_active: bool,
 }
 
 impl State {
@@ -322,6 +323,7 @@ impl ApplicationHandler<Event> for Embedder {
             pages: HashMap::new(), active: None, visible: false,
             cursor: DevicePoint::new(0.0, 0.0),
             modifiers: ModifiersState::empty(),
+            composition_active: false,
         });
         emit(json!({"event":"ready"}));
     }
@@ -394,6 +396,32 @@ impl ApplicationHandler<Event> for Embedder {
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 state.modifiers = modifiers.state();
+            }
+            WindowEvent::Ime(ime) => {
+                if !state.visible || state.active_page().is_none() { return; }
+                let (kind, data) = match ime {
+                    Ime::Preedit(text, _) => (CompositionState::Update, text),
+                    Ime::Commit(text) => (CompositionState::End, text),
+                    Ime::Disabled => {
+                        if state.composition_active {
+                            state.input(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                                state: CompositionState::End, data: String::new(),
+                            })));
+                            state.composition_active = false;
+                        }
+                        state.input(InputEvent::Ime(ImeEvent::Dismissed));
+                        return;
+                    }
+                    Ime::Enabled => return,
+                };
+                if !state.composition_active {
+                    state.input(InputEvent::Ime(ImeEvent::Composition(CompositionEvent {
+                        state: CompositionState::Start, data: String::new(),
+                    })));
+                    state.composition_active = true;
+                }
+                if kind == CompositionState::End { state.composition_active = false; }
+                state.input(InputEvent::Ime(ImeEvent::Composition(CompositionEvent { state: kind, data })));
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if !state.visible || state.active_page().is_none() { return; }
@@ -473,6 +501,8 @@ impl ApplicationHandler<Event> for Embedder {
                 state.input(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(pressed, key)));
             }
             WindowEvent::Focused(focused) => {
+                state.window.set_ime_allowed(focused && state.visible);
+                if !focused { state.composition_active = false; }
                 if !focused { state.modifiers = ModifiersState::empty(); }
                 if let Some(page) = state.active_page() { page.set_focused(focused && state.visible); }
             }
