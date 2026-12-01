@@ -348,11 +348,23 @@ mod tests {
             show_home_button: true,
             show_bookmarks_bar: true,
             language: "vi".into(),
+            memory_saver: true,
+            sleep_minutes: 10,
+            sleep_exclusions: "example.org".into(),
         };
         store.save_settings(changed.clone()).unwrap();
         let recovered = BrowserDataStore::load(path.clone());
         assert_eq!(recovered.settings(), changed);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn memory_saver_defaults_and_limits() {
+        let legacy: BrowserSettings = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.memory_saver);
+        assert_eq!(legacy.sleep_minutes, 30);
+        assert_eq!(BrowserSettings { sleep_minutes: 0, ..legacy.clone() }.sanitized().sleep_minutes, 5);
+        assert_eq!(BrowserSettings { sleep_minutes: 999, ..legacy }.sanitized().sleep_minutes, 120);
     }
 
     #[test]
