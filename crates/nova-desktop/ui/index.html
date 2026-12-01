@@ -317,6 +317,33 @@
                   </label>
                   <div class="preferences-section-note"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>Reload pages after changing resource blocking. Some websites may not work correctly. Main-frame navigation is not blocked.</div>
                 </div>
+                <div class="preferences-group" id="site-data-group">
+                  <h2>Website data</h2>
+                  <div class="preferences-row">
+                    <span class="preferences-row-text"><strong>Stored website data</strong><small>Review cookies, local storage and session storage by website.</small></span>
+                    <button type="button" id="site-data-refresh" class="preferences-secondary-action">View sites</button>
+                  </div>
+                  <div id="site-data-list" class="site-data-list" hidden></div>
+                  <div id="site-data-pagination" class="site-data-pagination" hidden>
+                    <button type="button" id="site-data-prev" class="preferences-secondary-action">Previous</button>
+                    <span id="site-data-count"></span>
+                    <button type="button" id="site-data-next" class="preferences-secondary-action">Next</button>
+                  </div>
+                  <div class="preferences-row">
+                    <span class="preferences-row-text"><strong>Clear all cookies</strong><small>This may sign you out of websites.</small></span>
+                    <button type="button" id="site-data-clear-cookies" class="preferences-danger-action">Clear cookies</button>
+                  </div>
+                  <div class="preferences-row">
+                    <span class="preferences-row-text"><strong>Clear session cookies</strong><small>Remove cookies without a persistent expiration date.</small></span>
+                    <button type="button" id="site-data-clear-session" class="preferences-danger-action">Clear session cookies</button>
+                  </div>
+                  <div class="preferences-row">
+                    <span class="preferences-row-text"><strong>Clear HTTP cache</strong><small>Remove cached network responses without clearing browsing history.</small></span>
+                    <button type="button" id="site-data-clear-cache" class="preferences-secondary-action">Clear cache</button>
+                  </div>
+                  <p id="site-data-message" class="site-data-message" role="status" aria-live="polite"></p>
+                  <div class="preferences-section-note"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>Servo only. IndexedDB and other storage types are not included. Open pages may recreate deleted data.</div>
+                </div>
                 <div class="preferences-group">
                   <h2>History</h2>
                   <label class="preferences-row" for="save-history-setting">
@@ -336,7 +363,7 @@
                   </div>
                 </div>
                 <p id="settings-history-message" class="preferences-message" role="status" aria-live="polite"></p>
-                <div class="preferences-section-note"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>Deleting history does not remove cookies or other site data. Cookie and permission controls are not yet available in this engine preview.</div>
+                <div class="preferences-section-note"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>Deleting history does not remove cookies or other site data. Website permission requests are blocked in this engine preview.</div>
               </section>
 
               <section class="preferences-section" data-settings-panel="about" hidden>
