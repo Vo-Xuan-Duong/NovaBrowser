@@ -27,6 +27,7 @@ pub enum Control {
     Layout { top: u32, width: u32, height: u32, visible: bool },
     ResourceBlocking { enabled: bool, extra_domains: String },
     SiteData { request_id: String, action: String, site: Option<String>, offset: usize },
+    Console { request_id: String, tab: String, action: String },
     Shutdown,
 }
 
@@ -81,6 +82,8 @@ impl ServoBridge {
             Control::ResourceBlocking { enabled, extra_domains } => json!({"op":"resource_blocking","enabled":enabled,"extra_domains":extra_domains}),
             Control::SiteData { request_id, action, site, offset } =>
                 json!({"op":"site_data","request_id":request_id,"action":action,"site":site,"offset":offset}),
+            Control::Console { request_id, tab, action } =>
+                json!({"op":"console","request_id":request_id,"tab":tab,"action":action}),
             Control::Shutdown => json!({"op":"shutdown"}),
         };
         let mut stdin = process.stdin.lock()
@@ -124,6 +127,12 @@ fn dispatch_event(msg: &Value, browser: &mpsc::Sender<Command>) -> Result<bool, 
         "error" if tab.len() <= 128 => {
             let message = get("message").chars().take(512).collect();
             let _ = browser.send(Command::ServoError(tab, message));
+        }
+        "console_result" if !tab.is_empty() && tab.len() <= 128 &&
+            !get("request_id").is_empty() && get("request_id").len() <= 128 &&
+            matches!(get("action"), "start" | "stop" | "clear" | "list") &&
+            msg.get("result").is_some_and(Value::is_object) => {
+            let _ = browser.send(Command::ServoConsole(msg.clone()));
         }
         "site_data_result" if !get("request_id").is_empty() && get("request_id").len() <= 128 &&
             matches!(get("action"), "list" | "clear_site" | "clear_cookies" | "clear_session_cookies" | "clear_cache") &&
