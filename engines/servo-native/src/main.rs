@@ -5,6 +5,7 @@
 //! The website engine owns no NovaBrowser chrome, profile or Settings.
 
 use std::collections::HashMap;
+use std::cell::RefCell;
 use std::num::NonZeroIsize;
 use std::rc::Rc;
 use std::io::{self, BufRead, Write};
@@ -44,6 +45,7 @@ pub enum Control {
     Forward { tab: String },
     Reload { tab: String },
     Layout { top: u32, width: u32, height: u32, visible: bool },
+    ResourceBlocking { enabled: bool, extra_domains: String },
     Shutdown,
 }
 
@@ -124,9 +126,49 @@ fn allowed_web_url(url: &Url) -> bool {
         && url.as_str().len() <= 4096
 }
 
+// A small, opt-in domain filter; no regex engine or downloaded filter database.
+const TRACKER_DOMAINS: &[&str] = &[
+    "doubleclick.net", "googlesyndication.com", "google-analytics.com",
+    "adnxs.com", "scorecardresearch.com",
+];
+
+#[derive(Default)]
+struct ResourceBlocking {
+    enabled: bool,
+    domains: Vec<String>,
+}
+impl ResourceBlocking {
+    fn configure(&mut self, enabled: bool, extra: &str) {
+        self.enabled = enabled;
+        self.domains = TRACKER_DOMAINS.iter().map(|s| (*s).to_owned()).collect();
+        for token in extra.split(|c: char| c.is_whitespace() || c == ',').take(128) {
+            let token = token.trim_end_matches('.').to_ascii_lowercase();
+            if token.len() > 253 || !token.contains('.') ||
+                !token.split('.').all(|part| !part.is_empty() && part.len() <= 63 &&
+                    !part.starts_with('-') && !part.ends_with('-') &&
+                    part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+                continue;
+            }
+            if !self.domains.contains(&token) { self.domains.push(token); }
+        }
+    }
+    fn blocks(&self, url: &Url, main_frame: bool) -> bool {
+        if !self.enabled || main_frame || !matches!(url.scheme(), "http" | "https") {
+            return false;
+        }
+        let Some(host) = url.host_str() else { return false };
+        let host = host.trim_end_matches('.');
+        self.domains.iter().any(|domain| {
+            host == domain.as_str() ||
+                host.strip_suffix(domain.as_str()).is_some_and(|prefix| prefix.ends_with('.'))
+        })
+    }
+}
+
 struct Delegate {
     window: Rc<Window>,
     tab: String,
+    resource_blocking: Rc<RefCell<ResourceBlocking>>,
 }
 
 impl servo::WebViewDelegate for Delegate {
@@ -145,6 +187,16 @@ impl servo::WebViewDelegate for Delegate {
     }
     fn notify_crashed(&self, _view: WebView, reason: String, _: Option<String>) {
         emit(json!({"event":"error","tab":self.tab,"message":reason}));
+    }
+
+    fn load_web_resource(&self, _view: WebView, load: servo::WebResourceLoad) {
+        let request = load.request();
+        let url = request.url.as_url();
+        if self.resource_blocking.borrow().blocks(url, request.is_for_main_frame) {
+            let response = servo::WebResourceResponse::new(url.clone());
+            load.intercept(response).cancel();
+        }
+        // Dropping an unhandled load resumes Servo's normal network request.
     }
 
     fn request_permission(&self, _view: WebView, request: servo::PermissionRequest) {
@@ -177,6 +229,7 @@ struct State {
     cursor: DevicePoint,
     modifiers: ModifiersState,
     composition_active: bool,
+    resource_blocking: Rc<RefCell<ResourceBlocking>>,
 }
 
 impl State {
@@ -214,6 +267,7 @@ impl State {
                     let delegate = Rc::new(Delegate {
                         window: self.window.clone(),
                         tab: tab.clone(),
+                        resource_blocking: self.resource_blocking.clone(),
                      });
                     let page = WebViewBuilder::new(&self.engine, self.context.clone())
                         .url(url)
@@ -255,6 +309,9 @@ impl State {
                 if let Some(page) = self.active_page() { page.resize(size); }
                 self.visible = visible;
                 self.show_active();
+            }
+            Control::ResourceBlocking { enabled, extra_domains } => {
+                self.resource_blocking.borrow_mut().configure(enabled, &extra_domains);
             }
             Control::Shutdown => return true,
         }
@@ -339,6 +396,7 @@ impl ApplicationHandler<Event> for Embedder {
             cursor: DevicePoint::new(0.0, 0.0),
             modifiers: ModifiersState::empty(),
             composition_active: false,
+            resource_blocking: Rc::new(RefCell::new(ResourceBlocking::default())),
         });
         emit(json!({"event":"ready"}));
     }
@@ -530,6 +588,23 @@ impl ApplicationHandler<Event> for Embedder {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+    #[test]
+    fn resource_filter_is_opt_in_and_preserves_main_frame_navigation() {
+        let mut rules = ResourceBlocking::default();
+        let url = |value: &str| Url::parse(value).unwrap();
+        assert!(!rules.blocks(&url("https://doubleclick.net/ad"), false));
+        rules.configure(true, "tracker.example, BAD.example. https://invalid.example *.wild.example");
+        assert!(rules.blocks(&url("https://a.doubleclick.net/ad"), false));
+        assert!(rules.blocks(&url("https://tracker.example/"), false));
+        assert!(rules.blocks(&url("https://bad.example./"), false));
+        assert!(!rules.blocks(&url("https://notdoubleclick.net/"), false));
+        assert!(!rules.blocks(&url("https://doubleclick.net.example.org/"), false));
+        assert!(!rules.blocks(&url("https://invalid.example/"), false));
+        assert!(!rules.blocks(&url("https://doubleclick.net/"), true));
+        rules.configure(false, "");
+        assert!(!rules.blocks(&url("https://doubleclick.net/"), false));
+    }
+
     #[test]
     fn rejects_privileged_and_credential_bearing_urls() {
         for value in ["file:///C:/Windows", "nova://settings", "https://user:secret@example.org/", "https://user@example.org/"] {
