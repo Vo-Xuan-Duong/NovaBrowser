@@ -178,7 +178,7 @@ impl State {
             }
         }
         self.window.set_visible(self.visible && self.active_page().is_some());
-        if self.visible { self.window.request_redraw(); }
+        if self.visible && self.active_page().is_some() { self.window.request_redraw(); }
     }
 
     fn control(&mut self, control: Control) -> bool {
@@ -396,6 +396,7 @@ impl ApplicationHandler<Event> for Embedder {
                 state.modifiers = modifiers.state();
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if !state.visible || state.active_page().is_none() { return; }
                 if event.state == ElementState::Pressed {
                     let control = state.modifiers.control_key();
                     let alt = state.modifiers.alt_key();
@@ -472,7 +473,8 @@ impl ApplicationHandler<Event> for Embedder {
                 state.input(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(pressed, key)));
             }
             WindowEvent::Focused(focused) => {
-                if let Some(page) = state.active_page() { page.set_focused(focused); }
+                if !focused { state.modifiers = ModifiersState::empty(); }
+                if let Some(page) = state.active_page() { page.set_focused(focused && state.visible); }
             }
             _ => {}
         }
