@@ -65,6 +65,8 @@ enum Command {
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoSiteData(serde_json::Value),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    ServoConsole(serde_json::Value),
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoExited(String),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoFocusAddress,
@@ -1108,6 +1110,10 @@ fn engine_thread(
                 }
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+            Ok(Command::ServoConsole(result)) => {
+                let _ = app.emit("browser-console-result", result);
+            }
+            #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             Ok(Command::ServoSiteData(result)) => {
                 let _ = app.emit("browser-site-data-result", result);
             }
@@ -1476,6 +1482,26 @@ fn browser_site_data(app: AppHandle, request_id: String, action: String,
 }
 
 #[tauri::command]
+fn browser_console(app: AppHandle, request_id: String, tab: String, action: String) -> Result<(), String> {
+    if request_id.is_empty() || request_id.len() > 128 ||
+        !request_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') ||
+        tab.is_empty() || tab.len() > 128 || !tab.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') ||
+        !matches!(action.as_str(), "start" | "stop" | "clear" | "list") {
+        return Err("Invalid console request".into());
+    }
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    {
+        app.try_state::<servo_embed::ServoBridge>().ok_or("Servo renderer unavailable")?
+            .send(servo_embed::Control::Console { request_id, tab, action })
+    }
+    #[cfg(not(all(feature = "servo-embed", target_os = "windows")))]
+    {
+        let _ = (app, request_id, tab, action);
+        Err("Developer console requires Servo".into())
+    }
+}
+
+#[tauri::command]
 fn browser_get_engine_mode() -> &'static str {
     if cfg!(all(feature = "servo-embed", target_os = "windows")) {
         "servo"
@@ -1604,6 +1630,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             browser_get_settings,
             browser_save_settings,
             browser_site_data,
+            browser_console,
             browser_is_private,
             browser_open_private,
             browser_get_engine_mode,
