@@ -39,6 +39,9 @@ pub struct BrowserSettings {
     pub show_home_button: bool,
     pub show_bookmarks_bar: bool,
     pub language: String,
+    pub memory_saver: bool,
+    pub sleep_minutes: u32,
+    pub sleep_exclusions: String,
 }
 
 impl Default for BrowserSettings {
@@ -53,6 +56,9 @@ impl Default for BrowserSettings {
             show_home_button: false,
             show_bookmarks_bar: false,
             language: "system".to_string(),
+            memory_saver: false,
+            sleep_minutes: 30,
+            sleep_exclusions: String::new(),
         }
     }
 }
@@ -77,6 +83,8 @@ impl BrowserSettings {
         if !matches!(self.language.as_str(), "system" | "en" | "vi") {
             self.language = "system".to_string();
         }
+        self.sleep_minutes = self.sleep_minutes.clamp(5, 120);
+        self.sleep_exclusions = self.sleep_exclusions.chars().take(4096).collect();
         self.homepage = if self.homepage.len() <= MAX_SESSION_URL_LENGTH {
             normalize_address_with_search(&self.homepage, &self.search_engine)
                 .unwrap_or_else(|_| BrowserSettings::default().homepage)
