@@ -41,6 +41,8 @@
   const libraryTitleIcon = document.getElementById("library-title-icon");
   const historyFooter = document.getElementById("history-footer");
   const settingsTrigger = document.getElementById("show-settings");
+  const privateWindowButton = document.getElementById("new-private-window");
+  privateWindowButton.addEventListener("click", () => void call("browser_open_private"));
 
   let lastSize = "";
   // The optional Servo build paints site content in a native child HWND.
@@ -789,6 +791,11 @@
     ]);
     // The backend advertises the actual renderer; no UI engine guessing.
     nativeServo = await invoke("browser_get_engine_mode") === "servo";
+    const privateMode = await invoke("browser_is_private");
+    document.documentElement.dataset.privateMode = String(privateMode);
+    privateWindowButton.hidden = !nativeServo;
+    document.getElementById("private-window-label").hidden = !privateMode;
+    document.getElementById("private-home-note").hidden = !privateMode;
     if (nativeServo) {
       pageFrame.removeAttribute("src");
       pageFrame.style.visibility = "hidden";
