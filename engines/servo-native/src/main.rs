@@ -459,7 +459,7 @@ impl ApplicationHandler<Event> for Embedder {
             composition_active: false,
             resource_blocking: Rc::new(RefCell::new(ResourceBlocking::default())),
         });
-        emit(json!({"event":"ready"}));
+        emit(json!({"event":"ready","private_mode":self.private_mode}));
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
