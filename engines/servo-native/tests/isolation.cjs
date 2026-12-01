@@ -41,7 +41,7 @@ for (const [op, variant] of [
   ["navigate", "Navigate"], ["select", "Select"],
   ["close", "Close"], ["back", "Back"],
   ["forward", "Forward"], ["reload", "Reload"],
-  ["layout", "Layout"], ["shutdown", "Shutdown"],
+  ["layout", "Layout"], ["resource_blocking", "ResourceBlocking"], ["shutdown", "Shutdown"],
 ]) {
   assert.ok(adapter.includes('"op":"' + op + '"'),
     "Browser must serialize " + op);
@@ -116,4 +116,18 @@ assert.match(css, /\.permission-blocked\[hidden\]/);
 assert.match(locale, /"Permission blocked": "Quyền bị chặn"/);
 assert.doesNotThrow(() => new Function(ui));
 assert.doesNotThrow(() => new Function(locale));
+const settingsUi = load("crates/nova-desktop/ui/settings.js");
+assert.match(renderer, /fn load_web_resource\(/);
+assert.match(renderer, /load\.intercept\(response\)\.cancel\(\)/);
+assert.match(renderer, /!self\.enabled \|\| main_frame/);
+assert.match(renderer, /prefix\.ends_with\('\.'\)/);
+assert.match(renderer, /resource_blocking: self\.resource_blocking\.clone\(\)/);
+assert.match(browser, /Control::ResourceBlocking/);
+assert.match(storage, /block_trackers: false/);
+assert.match(html, /id="block-trackers-setting"/);
+assert.match(html, /id="blocked-domains-setting"/);
+assert.match(settingsUi, /blockTrackers: blockTrackers\.checked/);
+assert.match(settingsUi, /blockedDomains: blockedDomains\.value\.trim\(\)/);
+assert.match(locale, /"Resource blocking": "Chặn tài nguyên"/);
+assert.doesNotThrow(() => new Function(settingsUi));
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");
