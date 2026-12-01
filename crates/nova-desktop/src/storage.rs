@@ -152,7 +152,7 @@ struct BrowserData {
 }
 
 pub struct BrowserDataStore {
-    path: PathBuf,
+    path: Option<PathBuf>,
     data: Mutex<BrowserData>,
 }
 
@@ -182,21 +182,32 @@ impl BrowserDataStore {
         }
         data.settings = data.settings.sanitized();
         Self {
-            path,
+            path: Some(path),
             data: Mutex::new(data),
         }
     }
+
+    /// An isolated browser profile that never reads or writes a profile file.
+    pub fn private() -> Self {
+        let mut data = BrowserData::default();
+        data.settings.save_history = false;
+        data.settings.startup = "homepage".into();
+        Self { path: None, data: Mutex::new(data) }
+    }
+
+    pub fn is_private(&self) -> bool { self.path.is_none() }
 
     fn lock(&self) -> MutexGuard<'_, BrowserData> {
         self.data.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn save(&self, data: &BrowserData) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
+        let Some(path) = self.path.as_ref() else { return Ok(()) };
+        if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let bytes = serde_json::to_vec_pretty(data).map_err(|error| error.to_string())?;
-        fs::write(&self.path, bytes).map_err(|error| error.to_string())
+        fs::write(path, bytes).map_err(|error| error.to_string())
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -251,12 +262,17 @@ impl BrowserDataStore {
     }
 
     pub fn save_session(&self, session: BrowserSession) -> Result<(), String> {
+        if self.is_private() { return Ok(()); }
         let mut data = self.lock();
         data.session = session.sanitized();
         self.save(&data)
     }
 
-    pub fn save_settings(&self, settings: BrowserSettings) -> Result<(), String> {
+    pub fn save_settings(&self, mut settings: BrowserSettings) -> Result<(), String> {
+        if self.is_private() {
+            settings.save_history = false;
+            settings.startup = "homepage".into();
+        }
         let mut data = self.lock();
         let previous = std::mem::replace(&mut data.settings, settings.sanitized());
         if let Err(error) = self.save(&data) {
@@ -288,6 +304,7 @@ impl BrowserDataStore {
     }
 
     pub fn record_visit(&self, title: String, url: String) -> Result<(), String> {
+        if self.is_private() { return Ok(()); }
         let mut data = self.lock();
         let visited_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -310,6 +327,23 @@ impl BrowserDataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_profile_never_records_visits_or_sessions() {
+        let store = BrowserDataStore::private();
+        assert!(store.is_private());
+        assert!(!store.settings().save_history);
+        store.record_visit("Private".into(), "https://example.org/".into()).unwrap();
+        store.save_session(BrowserSession {
+            tabs: vec![SessionTab { title: "Private".into(), url: "https://example.org/".into() }],
+            active_index: 0,
+        }).unwrap();
+        store.save_settings(BrowserSettings::default()).unwrap();
+        assert!(store.history().is_empty());
+        assert!(store.session().tabs.is_empty());
+        assert!(!store.settings().save_history);
+        assert_eq!(store.settings().startup, "homepage");
+    }
 
     #[test]
     fn settings_are_compatible_with_old_and_invalid_profiles() {
