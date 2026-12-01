@@ -8,6 +8,10 @@ mod input;
 mod navigation;
 mod storage;
 mod viewport;
+#[cfg(all(feature = "servo-embed", feature = "legacy-engine"))]
+compile_error!("Servo and legacy-engine are mutually exclusive; use --no-default-features --features servo-embed.");
+#[cfg(not(any(feature = "servo-embed", feature = "legacy-engine")))]
+compile_error!("Select either servo-embed or legacy-engine.");
 #[cfg(all(feature = "servo-embed", target_os = "windows"))]
 mod servo_embed;
 #[cfg(all(feature = "servo-embed", not(target_os = "windows")))]
