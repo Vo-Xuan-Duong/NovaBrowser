@@ -119,6 +119,9 @@ fn dispatch_event(msg: &Value, browser: &mpsc::Sender<Command>) -> Result<bool, 
             let message = get("message").chars().take(512).collect();
             let _ = browser.send(Command::ServoError(tab, message));
         }
+        "permission_denied" if !tab.is_empty() && tab.len() <= 128 => {
+            let _ = browser.send(Command::ServoPermissionDenied(tab));
+        }
         "focus_address" => { let _ = browser.send(Command::ServoFocusAddress); }
         "cycle_tab" => {
             let backwards = msg.get("backwards").and_then(Value::as_bool).unwrap_or(false);
@@ -203,6 +206,16 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<ServoBri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dispatches_permission_denial_with_valid_tab_only() {
+        let (tx, rx) = mpsc::channel();
+        dispatch_event(&json!({"event":"permission_denied","tab":"nova-tab-1"}), &tx).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Command::ServoPermissionDenied(tab)) if tab == "nova-tab-1"));
+        dispatch_event(&json!({"event":"permission_denied","tab":""}), &tx).unwrap();
+        dispatch_event(&json!({"event":"permission_denied","tab":"x".repeat(129)}), &tx).unwrap();
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
     #[test]
     fn decodes_tagged_native_renderer_events() {
         let (tx, rx) = mpsc::channel();
