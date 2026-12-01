@@ -20,6 +20,10 @@
           <span class="icon-slot" data-icon="plus" aria-hidden="true"></span>
         </button>
         <div class="drag-space" aria-hidden="true"></div>
+        <span id="private-window-label" class="private-window-label" hidden>
+          <span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span>
+          <span>Private window</span>
+        </span>
         <div class="window-controls" aria-label="Window controls">
           <button class="window-control" id="minimize" aria-label="Minimize" title="Minimize">
           <span class="icon-slot" data-icon="minus" aria-hidden="true"></span>
@@ -62,6 +66,9 @@
         </button>
         <button class="toolbar-button library-button" id="show-history" aria-label="Show browsing history" title="History">
           <span class="icon-slot" data-icon="clock" aria-hidden="true"></span>
+        </button>
+        <button class="toolbar-button library-button" id="new-private-window" aria-label="New private window" title="New private window" hidden>
+          <span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span>
         </button>
         <button class="toolbar-button library-button" id="show-settings" aria-label="Settings" title="Settings">
           <span class="icon-slot" data-icon="settings-2" aria-hidden="true"></span>
@@ -116,6 +123,7 @@
             <p class="home-kicker" id="home-greeting">Welcome back</p>
             <h1 class="home-title">New tab</h1>
             <p class="home-description">Where would you like to go?</p>
+            <p class="private-home-note" id="private-home-note" hidden>Private browsing does not save history or restore tabs after closing this window. Websites and network providers can still see your activity.</p>
             <form class="home-search-box" id="home-search-form" autocomplete="off">
               <span class="icon-slot" data-icon="search" aria-hidden="true"></span>
               <input id="home-search-input" type="text" spellcheck="false" enterkeyhint="go"
