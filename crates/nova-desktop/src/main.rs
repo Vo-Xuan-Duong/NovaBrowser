@@ -651,6 +651,11 @@ fn engine_thread(
                             let next_index = old_active_index.saturating_sub(1).min(tabs.len() - 1);
                             active_id = tabs[next_index].id.clone();
                             publish_active_tab(&app, &mut tabs, &active_id, viewport);
+                            // Closing the active tab can select a discarded or restored tab.
+                            if let Some(url) = tabs[next_index].restore_url.take() {
+                                navigate(&mut tabs[next_index], &runtime, viewport, &app, &browser_data, &url, None);
+                                publish_tab_list(&app, &tabs, &active_id);
+                            }
                         } else {
                             publish_tab_list(&app, &tabs, &active_id);
                         }
