@@ -78,8 +78,11 @@ assert.match(renderer, /if let Some\(page\) = self\.active_page\(\) \{ page\.res
 
 assert.match(browser, /page: Option<Page>/,
   "Servo tabs must not allocate unused Obscura V8 pages");
-assert.match(browser, /let context = if cfg!\(all\(feature = "servo-embed"/,
-  "Skip BrowserContext initialization when native Servo renders websites");
+assert.match(browser, /let context: Option<Arc<BrowserContext>> = None;/,
+  "Servo builds must not initialize legacy context");
+assert.match(desktop, /legacy-engine = \["dep:obscura-browser", "dep:obscura-render"\]/);
+assert.match(desktop, /^obscura-browser.*optional = true/m);
+assert.match(desktop, /^obscura-render.*optional = true/m);
 assert.match(browser, /servo_last_recorded_url/,
   "Track actual Servo visits even when the requested and final URL match");
 assert.match(browser, /servo_home_back/,
@@ -94,5 +97,5 @@ assert.match(storage, /pub fn update_visit_title\(/,
   "History titles must be updated without recording a duplicate page visit");
 
 assert.match(launcher, /engines\\servo-native\\Cargo\.toml/);
-assert.match(launcher, /cargo run -p nova-desktop --release --features servo-embed/);
+assert.match(launcher, /cargo run -p nova-desktop --release --no-default-features --features servo-embed/);
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");
