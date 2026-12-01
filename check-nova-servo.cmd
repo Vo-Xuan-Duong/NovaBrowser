@@ -27,7 +27,7 @@ node "crates\nova-desktop\ui\tests\tab-sleep.cjs"
 if errorlevel 1 exit /b 1
 
 echo [4/6] Typechecking the original NovaBrowser with Servo IPC enabled...
-cargo check -p nova-desktop --features servo-embed
+cargo check -p nova-desktop --no-default-features --features servo-embed
 if errorlevel 1 exit /b 1
 
 echo [5/6] Typechecking the independent native Servo renderer...
