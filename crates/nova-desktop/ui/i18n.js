@@ -5,6 +5,19 @@
 (() => {
   "use strict";
   const VI = Object.freeze({
+  "Performance": "Hiệu năng",
+  "Memory Saver": "Tiết kiệm bộ nhớ",
+  "Reduce memory usage of inactive website tabs.": "Giảm bộ nhớ của các tab website không hoạt động.",
+  "Automatically sleep inactive tabs": "Tự động cho tab không hoạt động ngủ",
+  "Native Servo only. Unsaved forms and media may be interrupted.": "Chỉ hỗ trợ Servo Native. Biểu mẫu chưa lưu và nội dung đa phương tiện có thể bị gián đoạn.",
+  "Inactivity timeout": "Thời gian chờ",
+  "Always keep these sites active": "Luôn giữ các website này hoạt động",
+  "Enter domains separated by commas or spaces.": "Nhập tên miền, phân cách bằng dấu phẩy hoặc khoảng trắng.",
+  "5 minutes": "5 phút",
+  "10 minutes": "10 phút",
+  "30 minutes": "30 phút",
+  "60 minutes": "60 phút",
+  "120 minutes": "120 phút",
   "{count} matching sections": "Có {count} mục phù hợp",
   "1 matching section": "Có 1 mục phù hợp",
   "8 tabs": "8 tab",
