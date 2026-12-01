@@ -1458,3 +1458,13 @@ button { color: inherit; }
 .private-window-label .icon-slot { width:16px; height:16px; }
 .private-window-label[hidden], .private-home-note[hidden], #new-private-window[hidden] { display:none !important; }
 .private-home-note { max-width:540px; margin:12px auto; font-size:13px; line-height:1.5; color:var(--chrome-muted); }
+
+.developer-console-output { margin: 8px 12px; max-height: 380px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; font-family: Consolas, monospace; font-size: 12px; }
+.developer-console-output > p { padding: 10px; color: var(--chrome-muted); }
+.developer-console-row { display: grid; grid-template-columns: 55px minmax(0,1fr); gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
+.developer-console-level { text-transform: uppercase; color: var(--chrome-muted); font-weight: 600; }
+.developer-console-row[data-level="error"] .developer-console-level { color: #c23b46; }
+.developer-console-row[data-level="warn"] .developer-console-level { color: #a26312; }
+:root[data-theme="dark"] .developer-console-row[data-level="error"] .developer-console-level { color: #ffb3b8; }
+:root[data-theme="dark"] .developer-console-row[data-level="warn"] .developer-console-level { color: #ffd089; }
+#developer-console-target { overflow-wrap: anywhere; }
