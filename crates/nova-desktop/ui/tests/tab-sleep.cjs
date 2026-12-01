@@ -62,4 +62,17 @@ assert.match(main, /if !show_page \{\s*let _ = chrome\.set_focus\(\);/);
 assert.doesNotThrow(() => new Function(ui));
 assert.doesNotThrow(() => new Function(locale));
 
+const settings = read("crates/nova-desktop/ui/settings.js");
+const html = read("crates/nova-desktop/ui/index.html");
+const storage = read("crates/nova-desktop/src/storage.rs");
+assert.match(main, /settings\.memory_saver/);
+assert.match(main, /inactive_since/);
+assert.match(main, /settings\.sleep_exclusions/);
+assert.match(storage, /memory_saver: false/);
+assert.match(storage, /sleep_minutes: 30/);
+for (const id of ["memory-saver-setting", "sleep-minutes-setting", "sleep-exclusions-setting"]) {
+  assert.ok(html.includes('id="' + id + '"'));
+  assert.ok(settings.includes('"' + id + '"'));
+}
+assert.doesNotThrow(() => new Function(settings));
 console.log("NovaBrowser tab sleep and native tab shortcut contract checks passed");
