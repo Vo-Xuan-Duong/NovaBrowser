@@ -25,6 +25,7 @@ pub enum Control {
     Forward { tab: String },
     Reload { tab: String },
     Layout { top: u32, width: u32, height: u32, visible: bool },
+    ResourceBlocking { enabled: bool, extra_domains: String },
     Shutdown,
 }
 
@@ -75,6 +76,7 @@ impl ServoBridge {
             Control::Layout { top, width, height, visible } => json!({
                 "op":"layout","top":top,"width":width,"height":height,"visible":visible
             }),
+            Control::ResourceBlocking { enabled, extra_domains } => json!({"op":"resource_blocking","enabled":enabled,"extra_domains":extra_domains}),
             Control::Shutdown => json!({"op":"shutdown"}),
         };
         let mut stdin = process.stdin.lock()
