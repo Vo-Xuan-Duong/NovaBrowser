@@ -5,6 +5,7 @@
 (() => {
   "use strict";
   const ICON_PATHS = Object.freeze({
+  "terminal": "<path d=\"m4 17 6-6-6-6\" />\n  <path d=\"M12 19h8\" />",
   "arrow-left": "<path d=\"m12 19-7-7 7-7\" />\n  <path d=\"M19 12H5\" />",
   "arrow-right": "<path d=\"M5 12h14\" />\n  <path d=\"m12 5 7 7-7 7\" />",
   "bookmark": "<path d=\"M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z\" />",
