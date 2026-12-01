@@ -27,6 +27,19 @@
     const clearHistory = document.getElementById("settings-clear-history");
     const clearBookmarks = document.getElementById("settings-clear-bookmarks");
     const historyMessage = document.getElementById("settings-history-message");
+    const siteGroup = document.getElementById("site-data-group");
+    const siteList = document.getElementById("site-data-list");
+    const siteMessage = document.getElementById("site-data-message");
+    const sitePagination = document.getElementById("site-data-pagination");
+    const siteCount = document.getElementById("site-data-count");
+    const sitePrev = document.getElementById("site-data-prev");
+    const siteNext = document.getElementById("site-data-next");
+    let siteOffset = 0;
+    let siteTotal = 0;
+    let siteBusy = false;
+    let siteSupported = false;
+    let siteRequestSequence = 0;
+    const sitePageSize = 100;
     const sectionLabel = document.getElementById("settings-section-label");
     const engineValue = document.getElementById("settings-engine-value");
     const engineDescription = document.getElementById("settings-engine-description");
@@ -181,6 +194,13 @@
       persisted = { ...fresh };
       fill(persisted);
       const isServo = engine?.mode === "servo";
+      siteSupported = isServo && engine?.running === true;
+      siteGroup.hidden = !isServo;
+      siteList.hidden = true;
+      siteList.replaceChildren();
+      sitePagination.hidden = true;
+      siteMessage.textContent = "";
+      updateSiteButtons();
       engineValue.textContent = isServo ? "Servo 0.8 (experimental)"
         : engine?.mode === "obscura" ? "Obscura / V8" : "Unknown";
       engineDescription.textContent = isServo
@@ -319,6 +339,131 @@
       } finally {
         button.disabled = false;
       }
+    }
+
+    function updateSiteButtons() {
+      for (const button of siteGroup.querySelectorAll("button")) {
+        button.disabled = siteBusy || !siteSupported;
+      }
+      sitePrev.disabled ||= siteOffset === 0;
+      siteNext.disabled ||= siteOffset + sitePageSize >= siteTotal;
+    }
+
+    async function requestSiteData(action, site = null, offset = 0) {
+      const requestId = "site-" + Date.now() + "-" + (++siteRequestSequence);
+      let unsubscribe;
+      let timer;
+      try {
+        let resolveResponse, rejectResponse;
+        const response = new Promise((resolve, reject) => {
+          resolveResponse = resolve;
+          rejectResponse = reject;
+        });
+        unsubscribe = await window.__TAURI__.event.listen("browser-site-data-result", ({ payload }) => {
+          if (payload?.request_id !== requestId || payload.action !== action) return;
+          if (payload.result?.ok === true) resolveResponse(payload.result);
+          else rejectResponse(new Error(payload.result?.error || "Site data operation failed"));
+        });
+        timer = setTimeout(() => rejectResponse(new Error(i18n.t("Site data request timed out."))), 15000);
+        const [, result] = await Promise.all([
+          invoke("browser_site_data", { requestId, action, site, offset }),
+          response,
+        ]);
+        return result;
+      } finally {
+        clearTimeout(timer);
+        if (unsubscribe) unsubscribe();
+      }
+    }
+
+    async function renderSiteData(offset = 0) {
+      const result = await requestSiteData("list", null, offset);
+      if (!Array.isArray(result.entries) || !Number.isSafeInteger(result.total) || result.total < 0) {
+        throw new Error("Invalid site data response");
+      }
+      if (offset > 0 && offset >= result.total) {
+        return renderSiteData(Math.max(0, Math.floor((result.total - 1) / sitePageSize) * sitePageSize));
+      }
+      siteOffset = offset;
+      siteTotal = result.total;
+      siteList.replaceChildren();
+      for (const entry of result.entries.slice(0, sitePageSize)) {
+        if (typeof entry.name !== "string" || !entry.name) continue;
+        const row = document.createElement("div");
+        row.className = "preferences-row";
+        const details = document.createElement("span");
+        details.className = "preferences-row-text";
+        const title = document.createElement("strong");
+        title.textContent = entry.name;
+        const storage = document.createElement("small");
+        storage.textContent = [
+          entry.cookies && i18n.t("Cookies"), entry.local && i18n.t("Local storage"),
+          entry.session && i18n.t("Session storage"),
+        ].filter(Boolean).join(" · ");
+        details.append(title, storage);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "preferences-danger-action";
+        button.textContent = i18n.t("Remove data");
+        button.addEventListener("click", () => void runSiteAction("clear_site", entry.name, siteOffset));
+        row.append(details, button);
+        siteList.append(row);
+      }
+      if (!siteList.children.length) {
+        const empty = document.createElement("p");
+        empty.className = "site-data-empty";
+        empty.textContent = i18n.t("No stored website data found.");
+        siteList.append(empty);
+      }
+      siteList.hidden = false;
+      sitePagination.hidden = siteTotal <= sitePageSize;
+      siteCount.textContent = i18n.t("{start}–{end} of {total} sites", {
+        start: siteTotal ? siteOffset + 1 : 0,
+        end: Math.min(siteOffset + sitePageSize, siteTotal), total: siteTotal,
+      });
+    }
+
+    async function runSiteAction(action, site = null, offset = 0) {
+      if (siteBusy || !siteSupported || page.hidden) return;
+      const confirmations = {
+        clear_site: i18n.t("Remove cookies and web storage for {site}? This may sign you out.", { site }),
+        clear_cookies: i18n.t("Clear all cookies? This may sign you out of websites."),
+        clear_session_cookies: i18n.t("Clear all session cookies?"),
+        clear_cache: i18n.t("Clear the HTTP cache?"),
+      };
+      if (action !== "list" && !window.confirm(confirmations[action])) return;
+      siteBusy = true;
+      updateSiteButtons();
+      siteMessage.textContent = i18n.t("Working with website data…");
+      try {
+        if (action === "list") {
+          await renderSiteData(offset);
+          siteMessage.textContent = "";
+        } else {
+          await requestSiteData(action, site);
+          siteMessage.textContent = i18n.t("Website data operation completed.");
+          if (!siteList.hidden) {
+            try { await renderSiteData(offset); }
+            catch (_) { siteList.hidden = true; sitePagination.hidden = true; }
+          }
+        }
+      } catch (cause) {
+        siteMessage.textContent = i18n.t("Website data operation failed: {error}", { error: String(cause) });
+      } finally {
+        siteBusy = false;
+        updateSiteButtons();
+      }
+    }
+
+    document.getElementById("site-data-refresh").addEventListener("click", () => void runSiteAction("list"));
+    sitePrev.addEventListener("click", () => void runSiteAction("list", null, Math.max(0, siteOffset - sitePageSize)));
+    siteNext.addEventListener("click", () => void runSiteAction("list", null, siteOffset + sitePageSize));
+    for (const [id, action] of [
+      ["site-data-clear-cookies", "clear_cookies"],
+      ["site-data-clear-session", "clear_session_cookies"],
+      ["site-data-clear-cache", "clear_cache"],
+    ]) {
+      document.getElementById(id).addEventListener("click", () => void runSiteAction(action));
     }
 
     clearHistory.addEventListener("click", () => void clearItems("history"));
