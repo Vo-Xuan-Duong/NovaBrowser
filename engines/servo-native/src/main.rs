@@ -147,6 +147,13 @@ impl servo::WebViewDelegate for Delegate {
         emit(json!({"event":"error","tab":self.tab,"message":reason}));
     }
 
+    fn request_permission(&self, _view: WebView, request: servo::PermissionRequest) {
+        // Until the trusted chrome can present and resolve permission prompts,
+        // never silently grant a website access to a protected feature.
+        request.deny();
+        emit(json!({"event":"permission_denied","tab":self.tab}));
+    }
+
     fn request_navigation(&self, _view: WebView, request: NavigationRequest) {
         // A remote document must not navigate its view to privileged local
         // schemes. In particular, file:// must never become a browser tab.
