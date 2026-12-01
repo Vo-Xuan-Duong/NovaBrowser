@@ -816,7 +816,9 @@ fn engine_thread(
                 if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
                     if tabs.iter().any(|tab| tab.id == active_id &&
                         (tab.address.starts_with("http://") || tab.address.starts_with("https://"))) {
-                        let _ = bridge.send(servo_embed::Control::Reload { tab: active_id.clone() });
+                        if let Err(error) = bridge.send(servo_embed::Control::Reload { tab: active_id.clone() }) {
+                            report(&app, None, format!("Navigation error: Could not reload tab: {error}"), false);
+                        }
                         continue;
                     }
                 }
@@ -987,7 +989,17 @@ fn engine_thread(
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             Ok(Command::ServoExited(reason)) => {
-                report(&app, None, format!("Navigation error: Servo renderer exited: {reason}"), false);
+                // Native history belongs to the exited renderer, not the saved session.
+                for tab in &mut tabs {
+                    tab.servo_can_back = false;
+                    tab.servo_can_forward = false;
+                    tab.servo_last_recorded_url = None;
+                }
+                if let Some(tab) = tabs.iter().find(|tab| tab.id == active_id) {
+                    publish_buttons(&app, tab);
+                }
+                persist_session(&browser_data, &tabs, &active_id);
+                report(&app, None, format!("Navigation error: Servo renderer exited: {reason}. Restart NovaBrowser to restore your session."), false);
             }
             Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 persist_session(&browser_data, &tabs, &active_id);
