@@ -1,7 +1,9 @@
 // Engine-agnostic contract for the Servo integration; not yet wired to the renderer.
 #[allow(dead_code)]
 mod engine_api;
+#[cfg(not(feature = "servo-embed"))]
 mod font_fallback;
+#[cfg(not(feature = "servo-embed"))]
 mod input;
 mod navigation;
 mod storage;
@@ -18,7 +20,9 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+#[cfg(not(feature = "servo-embed"))]
 use obscura_browser::lifecycle::WaitUntil;
+#[cfg(not(feature = "servo-embed"))]
 use obscura_browser::{BrowserContext, Page};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -73,6 +77,7 @@ struct BrowserTab {
     title: String,
     address: String,
     // The native Servo mode owns webpage JS; the legacy V8 page is absent.
+#[cfg(not(feature = "servo-embed"))]
     page: Option<Page>,
     history: NavigationHistory,
     last_frame: Option<u64>,
@@ -94,8 +99,14 @@ struct BrowserTab {
     servo_last_recorded_url: Option<String>,
 }
 
+#[cfg(feature = "servo-embed")]
+type BrowserContext = ();
+
 impl BrowserTab {
     fn new(id: String, context: Option<Arc<BrowserContext>>, viewport: Viewport) -> Self {
+        #[cfg(feature = "servo-embed")]
+        let _ = (context, viewport);
+        #[cfg(not(feature = "servo-embed"))]
         let page = context.map(|context| {
             let mut page = Page::new(id.clone(), context);
             page.set_viewport(viewport.css_size());
@@ -105,6 +116,7 @@ impl BrowserTab {
             id,
             title: "New tab".to_string(),
             address: String::new(),
+            #[cfg(not(feature = "servo-embed"))]
             page,
             history: NavigationHistory::default(),
             last_frame: None,
@@ -242,6 +254,7 @@ fn publish_buttons(app: &AppHandle, tab: &BrowserTab) {
     );
 }
 
+#[cfg(not(feature = "servo-embed"))]
 fn document_title(page: &mut Page) -> String {
     let title = page.evaluate("document.title");
     title.as_str().unwrap_or("").trim().to_string()
@@ -257,6 +270,7 @@ fn publish_frame(app: &AppHandle, png: Vec<u8>) {
 }
 
 /// Frame comparisons avoid redundant updates on visually static pages.
+#[cfg(not(feature = "servo-embed"))]
 fn capture(page: &Page, viewport: Viewport, app: &AppHandle, hash: &mut Option<u64>) {
     if cfg!(all(feature = "servo-embed", target_os = "windows")) {
         let _ = (page, viewport, app, hash);
@@ -353,6 +367,10 @@ fn navigate(
         publish_buttons(app, tab);
         return;
     }
+    #[cfg(feature = "servo-embed")]
+    report(app, None, "Navigation error: Servo renderer unavailable".into(), false);
+    #[cfg(not(feature = "servo-embed"))]
+    {
     report(app, None, format!("Loading {target}"), true);
     let result: Result<(), String> = runtime.block_on(async {
         tab.page.as_mut().expect("legacy page only")
@@ -406,9 +424,11 @@ fn navigate(
         }
         Err(error) => report(app, None, format!("Navigation error: {error}"), false),
     }
+    }
 }
 
 /// Observe same-document navigation where the engine has updated its URL.
+#[cfg(not(feature = "servo-embed"))]
 fn sync_history(tab: &mut BrowserTab, app: &AppHandle, browser_data: &BrowserDataStore) -> bool {
     let url = tab.page.as_mut().expect("legacy page only").url_string();
     if (url.starts_with("https://") || url.starts_with("http://"))
@@ -472,6 +492,7 @@ fn publish_active_tab(app: &AppHandle, tabs: &mut [BrowserTab], active_id: &str,
         let _ = app.emit("browser-frame", String::new());
         return;
     }
+    #[cfg(not(feature = "servo-embed"))]
     if tab.blocked_search.is_some() {
         let _ = app.emit("browser-frame", String::new());
     } else if tab.address.starts_with("http://") || tab.address.starts_with("https://") {
@@ -519,9 +540,8 @@ fn engine_thread(
     // Font configuration must happen before the renderer initializes its
     // process-wide font database. Loading a curated set avoids scanning all
     // installed Windows fonts (which can be very large).
-    if !cfg!(all(feature = "servo-embed", target_os = "windows")) {
-        font_fallback::configure_desktop_fonts();
-    }
+    #[cfg(not(feature = "servo-embed"))]
+    font_fallback::configure_desktop_fonts();
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -544,11 +564,10 @@ fn engine_thread(
     // client through BrowserContext while keeping their DOM and JS realm apart.
     // Skip BrowserContext and all unused V8-backed Page allocations when
     // external websites are rendered exclusively by the Servo sidecar.
-    let context = if cfg!(all(feature = "servo-embed", target_os = "windows")) {
-        None
-    } else {
-        Some(Arc::new(BrowserContext::new("nova-default".to_owned())))
-    };
+    #[cfg(feature = "servo-embed")]
+    let context: Option<Arc<BrowserContext>> = None;
+    #[cfg(not(feature = "servo-embed"))]
+    let context = Some(Arc::new(BrowserContext::new("nova-default".to_owned())));
     let mut viewport = Viewport::DEFAULT;
     // Recover tab metadata without opening every saved website at once.
     // Inactive tabs are restored lazily when the user selects them.
@@ -680,6 +699,7 @@ fn engine_thread(
                     if tab.blocked_search.take().is_some() {
                         publish_search_blocked(&app, tab);
                         tab.last_frame = None;
+                        #[cfg(not(feature = "servo-embed"))]
                         capture(tab.page.as_ref().expect("legacy page only"), viewport, &app, &mut tab.last_frame);
                     }
                 }
@@ -912,7 +932,9 @@ fn engine_thread(
                 }
             }
             Ok(Command::Resize(width, height)) => {
-                if cfg!(all(feature = "servo-embed", target_os = "windows")) { continue; }
+                #[cfg(feature = "servo-embed")]
+                continue;
+                #[cfg(not(feature = "servo-embed"))]
                 if let Some(next) = Viewport::from_window(width, height) {
                     if next.width != viewport.width || next.height != viewport.height {
                         viewport = next;
@@ -931,7 +953,9 @@ fn engine_thread(
                 }
             }
             Ok(Command::Click(x, y)) => {
-                if cfg!(all(feature = "servo-embed", target_os = "windows")) { continue; }
+                #[cfg(feature = "servo-embed")]
+                continue;
+                #[cfg(not(feature = "servo-embed"))]
                 if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
                     if tab.blocked_search.is_none()
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
@@ -950,7 +974,9 @@ fn engine_thread(
                 }
             }
             Ok(Command::Scroll(x, y, dx, dy)) => {
-                if cfg!(all(feature = "servo-embed", target_os = "windows")) { continue; }
+                #[cfg(feature = "servo-embed")]
+                continue;
+                #[cfg(not(feature = "servo-embed"))]
                 if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
                     if tab.blocked_search.is_none()
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
@@ -962,7 +988,9 @@ fn engine_thread(
                 }
             }
             Ok(Command::Type(key)) => {
-                if cfg!(all(feature = "servo-embed", target_os = "windows")) { continue; }
+                #[cfg(feature = "servo-embed")]
+                continue;
+                #[cfg(not(feature = "servo-embed"))]
                 if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
                     if tab.blocked_search.is_none()
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
@@ -1114,7 +1142,9 @@ fn engine_thread(
                 break;
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if cfg!(all(feature = "servo-embed", target_os = "windows")) { continue; }
+                #[cfg(feature = "servo-embed")]
+                continue;
+                #[cfg(not(feature = "servo-embed"))]
                 if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
                     if tab.blocked_search.is_none()
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
