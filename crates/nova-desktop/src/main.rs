@@ -481,6 +481,36 @@ fn publish_active_tab(app: &AppHandle, tabs: &mut [BrowserTab], active_id: &str,
     }
 }
 
+// Query Windows directly without loading an additional runtime dependency.
+#[cfg(all(feature = "servo-embed", target_os = "windows"))]
+fn system_memory_pressure() -> bool {
+    #[repr(C)]
+    struct MemoryStatus {
+        length: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+    }
+    let mut status = MemoryStatus {
+        length: std::mem::size_of::<MemoryStatus>() as u32,
+        load: 0, total_phys: 0, avail_phys: 0, total_page_file: 0,
+        avail_page_file: 0, total_virtual: 0, avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    // Failure must not trigger aggressive discarding.
+    (unsafe { GlobalMemoryStatusEx(&mut status) != 0 }) &&
+        (status.load >= 90 || status.avail_phys < 512 * 1024 * 1024)
+}
+
 fn engine_thread(
     app: AppHandle,
     browser_data: Arc<BrowserDataStore>,
@@ -545,6 +575,8 @@ fn engine_thread(
     let mut inactive_since = std::collections::HashMap::<String, std::time::Instant>::new();
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     let mut last_recovery: Option<std::time::Instant> = None;
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    let mut pressure_sample = (std::time::Instant::now(), system_memory_pressure());
 
     loop {
         #[cfg(all(feature = "servo-embed", target_os = "windows"))]
@@ -558,7 +590,10 @@ fn engine_thread(
             }
             let settings = browser_data.settings();
             if frontend_ready && settings.memory_saver {
-                let delay = Duration::from_secs(u64::from(settings.sleep_minutes) * 60);
+                if pressure_sample.0.elapsed() >= Duration::from_secs(5) {
+                    pressure_sample = (now, system_memory_pressure());
+                }
+                let delay = Duration::from_secs(if pressure_sample.1 { 300 } else { u64::from(settings.sleep_minutes) * 60 });
                 if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
                     let mut changed = false;
                     for tab in &mut tabs {
