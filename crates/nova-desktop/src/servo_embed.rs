@@ -72,9 +72,15 @@ impl ServoBridge {
         let mut stdin = self.process.stdin.lock()
             .map_err(|_| "Servo command pipe was poisoned".to_string())?;
         let mut bytes = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
+        if bytes.len() > 65536 {
+            return Err("Servo command exceeds protocol size limit".into());
+        }
         bytes.push(b'\n');
         stdin.write_all(&bytes).and_then(|_| stdin.flush())
-            .map_err(|e| format!("Servo command pipe unavailable: {e}"))
+            .map_err(|e| {
+                self.process.alive.store(false, Ordering::Release);
+                format!("Servo command pipe unavailable: {e}")
+            })
     }
 }
 
@@ -140,8 +146,11 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<ServoBri
         .stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(Stdio::inherit()).spawn()
         .map_err(|e| format!("Cannot start Servo renderer: {e}"))?;
-    let stdin = child.stdin.take().ok_or("Missing Servo command pipe")?;
-    let stdout = child.stdout.take().ok_or("Missing Servo event pipe")?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Missing Servo IPC pipe".into());
+    };
     let alive = Arc::new(AtomicBool::new(true));
     let process = Arc::new(Process {
         stdin: Mutex::new(stdin), child: Mutex::new(child), alive: alive.clone()
