@@ -17,6 +17,8 @@
     const memorySaver = document.getElementById("memory-saver-setting");
     const sleepMinutes = document.getElementById("sleep-minutes-setting");
     const sleepExclusions = document.getElementById("sleep-exclusions-setting");
+    const blockTrackers = document.getElementById("block-trackers-setting");
+    const blockedDomains = document.getElementById("blocked-domains-setting");
     const language = document.getElementById("language-setting");
     const error = document.getElementById("settings-error");
     const feedback = document.getElementById("settings-feedback");
@@ -75,6 +77,8 @@
         memorySaver: memorySaver.checked,
         sleepMinutes: Number(sleepMinutes.value),
         sleepExclusions: sleepExclusions.value.trim(),
+        blockTrackers: blockTrackers.checked,
+        blockedDomains: blockedDomains.value.trim(),
       };
     }
 
@@ -110,6 +114,8 @@
       if (![...sleepMinutes.options].some(option => Number(option.value) === minutes)) sleepMinutes.add(new Option(String(minutes), String(minutes)));
       sleepMinutes.value = String(minutes);
       sleepExclusions.value = settings.sleepExclusions || "";
+      blockTrackers.checked = settings.blockTrackers === true;
+      blockedDomains.value = settings.blockedDomains || "";
       i18n.setLanguage(language.value);
       homepage.removeAttribute("aria-invalid");
       error.hidden = true;
@@ -245,10 +251,11 @@
         onChange();
       });
     }
-    for (const control of [homepage, startup, newTab, searchEngine, saveHistory, showHome, showBookmarks, memorySaver, sleepMinutes, sleepExclusions]) {
+    for (const control of [homepage, startup, newTab, searchEngine, saveHistory, showHome, showBookmarks, memorySaver, sleepMinutes, sleepExclusions, blockTrackers, blockedDomains]) {
       control.addEventListener("change", onChange);
     }
     sleepExclusions.addEventListener("input", onChange);
+    blockedDomains.addEventListener("input", onChange);
     homepage.addEventListener("input", () => {
       homepage.removeAttribute("aria-invalid");
       onChange();
