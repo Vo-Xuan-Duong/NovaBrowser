@@ -88,6 +88,9 @@ pub fn external_page_url(address: &str) -> Result<Url, &'static str> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("Only HTTP and HTTPS pages are supported");
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Invalid web address: embedded credentials are not supported");
+    }
     Ok(url)
 }
 
@@ -212,7 +215,7 @@ mod tests {
         assert_eq!(external_page_url("https://example.org/").unwrap().scheme(), "https");
         for disallowed in [
             "nova://settings", "file:///C:/Windows", "javascript:alert(1)",
-            "data:text/html,hello", "https://example.org/\nother",
+            "data:text/html,hello", "https://user:password@example.org/", "https://user@example.org/", "https://example.org/\nother",
         ] {
             assert!(external_page_url(disallowed).is_err(), "{disallowed}");
         }
