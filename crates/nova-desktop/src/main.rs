@@ -602,6 +602,8 @@ fn engine_thread(
     let mut last_recovery: Option<std::time::Instant> = None;
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     let mut pressure_sample = (std::time::Instant::now(), system_memory_pressure());
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    let mut resource_config: Option<(bool, String)> = None;
 
     loop {
         #[cfg(all(feature = "servo-embed", target_os = "windows"))]
@@ -614,6 +616,16 @@ fn engine_thread(
                 }
             }
             let settings = browser_data.settings();
+            let config = (settings.block_trackers, settings.blocked_domains.clone());
+            if resource_config.as_ref() != Some(&config) {
+                if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                    if bridge.send(servo_embed::Control::ResourceBlocking {
+                        enabled: config.0, extra_domains: config.1.clone(),
+                    }).is_ok() {
+                        resource_config = Some(config);
+                    }
+                }
+            }
             if frontend_ready && settings.memory_saver {
                 if pressure_sample.0.elapsed() >= Duration::from_secs(5) {
                     pressure_sample = (now, system_memory_pressure());
@@ -1141,6 +1153,14 @@ fn engine_thread(
                 if let (Some(bridge), Some(state)) = (app.try_state::<servo_embed::ServoBridge>(), app.try_state::<EngineState>()) {
                     match bridge.restart(&app, state.commands.clone()) {
                         Ok(()) => {
+                            let settings = browser_data.settings();
+                            resource_config = None;
+                            if bridge.send(servo_embed::Control::ResourceBlocking {
+                                enabled: settings.block_trackers,
+                                extra_domains: settings.blocked_domains.clone(),
+                            }).is_ok() {
+                                resource_config = Some((settings.block_trackers, settings.blocked_domains));
+                            }
                             publish_active_tab(&app, &mut tabs, &active_id, viewport);
                             if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
                                 if let Some(url) = tab.restore_url.take() {
@@ -1354,6 +1374,8 @@ fn browser_save_settings(
     memory_saver: Option<bool>,
     sleep_minutes: Option<u32>,
     sleep_exclusions: Option<String>,
+    block_trackers: Option<bool>,
+    blocked_domains: Option<String>,
 ) -> Result<BrowserSettings, String> {
     if !matches!(theme.as_str(), "light" | "dark" | "system") {
         return Err("Choose a valid appearance".to_string());
@@ -1382,6 +1404,8 @@ fn browser_save_settings(
         memory_saver: memory_saver.unwrap_or(previous.memory_saver),
         sleep_minutes: sleep_minutes.unwrap_or(previous.sleep_minutes),
         sleep_exclusions: sleep_exclusions.unwrap_or(previous.sleep_exclusions),
+        block_trackers: block_trackers.unwrap_or(previous.block_trackers),
+        blocked_domains: blocked_domains.unwrap_or(previous.blocked_domains),
     }.sanitized();
     state.browser_data.save_settings(settings.clone())?;
     Ok(settings)
