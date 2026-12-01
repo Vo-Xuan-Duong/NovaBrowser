@@ -98,4 +98,22 @@ assert.match(storage, /pub fn update_visit_title\(/,
 
 assert.match(launcher, /engines\\servo-native\\Cargo\.toml/);
 assert.match(launcher, /cargo run -p nova-desktop --release --no-default-features --features servo-embed/);
+// A denied permission is reported to the trusted toolbar, not website content.
+const html = load("crates/nova-desktop/ui/index.html");
+const ui = load("crates/nova-desktop/ui/app.js");
+const css = load("crates/nova-desktop/ui/app.css");
+const locale = load("crates/nova-desktop/ui/i18n.js");
+assert.match(renderer, /fn request_permission\(/);
+assert.match(renderer, /request\.deny\(\);/);
+assert.match(renderer, /"event":"permission_denied"/);
+assert.match(adapter, /"permission_denied" if !tab\.is_empty\(\) && tab\.len\(\) <= 128/);
+assert.match(browser, /app\.emit\("browser-permission-denied", tab_id\)/);
+assert.match(html, /id="permission-blocked"/);
+assert.match(ui, /listen\("browser-permission-denied"/);
+assert.match(ui, /payload !== activeTabId/);
+assert.match(ui, /permissionBlocked\.textContent = i18n\.t\("Permission blocked"\)/);
+assert.match(css, /\.permission-blocked\[hidden\]/);
+assert.match(locale, /"Permission blocked": "Quyền bị chặn"/);
+assert.doesNotThrow(() => new Function(ui));
+assert.doesNotThrow(() => new Function(locale));
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");
