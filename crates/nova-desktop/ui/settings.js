@@ -2,7 +2,7 @@
 (() => {
   "use strict";
 
-  function create({ invoke, onOpen, onClose, onRoute, onSaved }) {
+  function create({ invoke, onOpen, onClose, onRoute, onSaved, getConsoleTab }) {
     const i18n = window.NovaI18n;
     const page = document.getElementById("settings-page");
     const form = document.getElementById("settings-form");
@@ -27,6 +27,21 @@
     const clearHistory = document.getElementById("settings-clear-history");
     const clearBookmarks = document.getElementById("settings-clear-bookmarks");
     const historyMessage = document.getElementById("settings-history-message");
+    const consoleTarget = document.getElementById("developer-console-target");
+    const consoleStatus = document.getElementById("developer-console-status");
+    const consoleOutput = document.getElementById("developer-console-output");
+    const consoleMessage = document.getElementById("developer-console-message");
+    const consoleLevel = document.getElementById("developer-console-level");
+    const consoleStart = document.getElementById("developer-console-start");
+    const consoleStop = document.getElementById("developer-console-stop");
+    const consoleRefresh = document.getElementById("developer-console-refresh");
+    const consoleClear = document.getElementById("developer-console-clear");
+    let consoleSupported = false;
+    let consoleBusy = false;
+    let consoleEnabled = false;
+    let consoleEntries = [];
+    let consoleSequence = 0;
+    let consoleGeneration = 0;
     const siteGroup = document.getElementById("site-data-group");
     const siteList = document.getElementById("site-data-list");
     const siteMessage = document.getElementById("site-data-message");
@@ -53,7 +68,7 @@
     const labels = {
       general: "General", appearance: "Appearance", language: "Language & region",
       search: "Search engine", tabs: "Tabs",
-      performance: "Performance", privacy: "Privacy & data", about: "About NovaBrowser",
+      performance: "Performance", privacy: "Privacy & data", developer: "Developer tools", about: "About NovaBrowser",
     };
     let persisted = null;
     let pending = false;
@@ -141,7 +156,9 @@
     }
 
     function selectSection(name, { clearSearch = false } = {}) {
+      const previousSection = section;
       section = Object.hasOwn(labels, name) ? name : "general";
+      if (previousSection === "developer" && section !== "developer") resetConsolePanel();
       if (clearSearch) {
         searchInput.value = "";
         filterNavigation();
@@ -156,6 +173,7 @@
       sectionLabel.textContent = i18n.t(labels[section]);
       content.scrollTop = 0;
       if (!page.hidden) onRoute(section);
+      if (section === "developer" && !page.hidden) void runConsole("list");
     }
 
     function filterNavigation() {
@@ -197,6 +215,8 @@
       saveHistory.disabled = privateMode;
       startup.disabled = privateMode;
       const isServo = engine?.mode === "servo";
+      consoleSupported = isServo && engine?.running === true;
+      resetConsolePanel();
       siteSupported = isServo && engine?.running === true;
       siteGroup.hidden = !isServo;
       siteList.hidden = true;
@@ -224,6 +244,7 @@
         applyTheme(persisted.theme);
         i18n.setLanguage(persisted.language || "system");
       }
+      resetConsolePanel();
       page.hidden = true;
       feedback.textContent = "";
       error.hidden = true;
@@ -343,6 +364,100 @@
         button.disabled = false;
       }
     }
+
+    function updateConsoleButtons() {
+      const unavailable = consoleBusy || !consoleSupported || !getConsoleTab()?.id;
+      consoleStart.disabled = unavailable || consoleEnabled;
+      consoleStop.disabled = unavailable || !consoleEnabled;
+      consoleClear.disabled = unavailable;
+      consoleRefresh.disabled = unavailable;
+    }
+
+    function resetConsolePanel() {
+      consoleGeneration++;
+      consoleEntries = [];
+      consoleEnabled = false;
+      consoleOutput.replaceChildren();
+      consoleMessage.textContent = "";
+      consoleStatus.textContent = i18n.t("Capture is off.");
+      consoleTarget.textContent = getConsoleTab()?.address || i18n.t("No live website");
+      updateConsoleButtons();
+    }
+
+    function renderConsole() {
+      consoleOutput.replaceChildren();
+      const level = consoleLevel.value;
+      for (const entry of consoleEntries) {
+        if (level !== "all" && entry.level !== level) continue;
+        const row = document.createElement("div");
+        row.className = "developer-console-row";
+        row.dataset.level = entry.level;
+        const badge = document.createElement("span");
+        badge.className = "developer-console-level";
+        badge.textContent = entry.level;
+        const message = document.createElement("span");
+        message.textContent = entry.message;
+        row.append(badge, message);
+        consoleOutput.append(row);
+      }
+      if (!consoleOutput.children.length) {
+        const empty = document.createElement("p");
+        empty.textContent = i18n.t("No matching console messages.");
+        consoleOutput.append(empty);
+      }
+    }
+
+    async function runConsole(action) {
+      const tab = getConsoleTab();
+      if (page.hidden || section !== "developer" || consoleBusy) return;
+      consoleTarget.textContent = tab?.address || i18n.t("No live website");
+      if (!consoleSupported || !tab?.id) {
+        consoleMessage.textContent = i18n.t("Developer console requires a live Servo website.");
+        updateConsoleButtons();
+        return;
+      }
+      const generation = consoleGeneration;
+      const requestId = "console-" + Date.now() + "-" + (++consoleSequence);
+      let unsubscribe, timer;
+      consoleBusy = true;
+      updateConsoleButtons();
+      try {
+        let resolveResponse, rejectResponse;
+        const response = new Promise((resolve, reject) => {
+          resolveResponse = resolve;
+          rejectResponse = reject;
+        });
+        unsubscribe = await window.__TAURI__.event.listen("browser-console-result", ({ payload }) => {
+          if (payload?.request_id !== requestId || payload.tab !== tab.id || payload.action !== action) return;
+          if (payload.result?.ok === true) resolveResponse(payload.result);
+          else rejectResponse(new Error(payload.result?.error || "Console request failed"));
+        });
+        timer = setTimeout(() => rejectResponse(new Error(i18n.t("Console request timed out."))), 10000);
+        const [, result] = await Promise.all([
+          invoke("browser_console", { requestId, tab: tab.id, action }), response,
+        ]);
+        if (generation !== consoleGeneration || page.hidden || section !== "developer" || getConsoleTab()?.id !== tab.id) return;
+        consoleEnabled = result.enabled === true;
+        consoleEntries = Array.isArray(result.entries) ? result.entries.slice(-60).filter(entry =>
+          typeof entry?.message === "string" && ["log","debug","info","warn","error","trace","dir","table"].includes(entry.level)) : [];
+        consoleStatus.textContent = i18n.t(consoleEnabled ? "Capture is on." : "Capture is off.");
+        consoleMessage.textContent = result.dropped > 0 ? i18n.t("{count} older messages discarded.", { count: result.dropped }) : "";
+        renderConsole();
+      } catch (cause) {
+        if (generation === consoleGeneration) consoleMessage.textContent = i18n.t("Console request failed: {error}", { error: String(cause) });
+      } finally {
+        clearTimeout(timer);
+        if (unsubscribe) unsubscribe();
+        consoleBusy = false;
+        updateConsoleButtons();
+      }
+    }
+
+    consoleStart.addEventListener("click", () => void runConsole("start"));
+    consoleStop.addEventListener("click", () => void runConsole("stop"));
+    consoleRefresh.addEventListener("click", () => void runConsole("list"));
+    consoleClear.addEventListener("click", () => void runConsole("clear"));
+    consoleLevel.addEventListener("change", renderConsole);
 
     function updateSiteButtons() {
       for (const button of siteGroup.querySelectorAll("button")) {
