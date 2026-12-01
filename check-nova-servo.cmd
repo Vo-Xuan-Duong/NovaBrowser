@@ -14,6 +14,21 @@ if errorlevel 1 (
   exit /b 1
 )
 
+echo Checking resolved Servo desktop dependency graph...
+set "NOVA_TREE=%TEMP%\nova-servo-tree-%RANDOM%-%RANDOM%.txt"
+cargo tree -p nova-desktop --no-default-features --features servo-embed -e normal,build > "%NOVA_TREE%"
+if errorlevel 1 (
+  del "%NOVA_TREE%" 2>nul
+  exit /b 1
+)
+findstr /R /C:"obscura-browser v" /C:"obscura-render v" /C:"deno_core v" /C:"v8 v" "%NOVA_TREE%"
+if not errorlevel 1 (
+  echo ERROR: Legacy rendering dependency found in Servo desktop build.
+  del "%NOVA_TREE%" 2>nul
+  exit /b 1
+)
+del "%NOVA_TREE%" 2>nul
+
 echo [1/6] Checking Servo/Obscura dependency isolation and IPC...
 node "engines\servo-native\tests\isolation.cjs"
 if errorlevel 1 exit /b 1
