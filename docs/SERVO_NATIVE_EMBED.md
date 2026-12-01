@@ -155,3 +155,19 @@ Never run GitHub Actions; compile and test locally.
 - https://doc.rust-lang.org/cargo/reference/workspaces.html
 - https://doc.servo.org/servo/
 - https://github.com/servo/servo/blob/main/components/servo/examples/winit_minimal.rs
+
+
+## Private windows (experimental)
+
+Use the shield button in the trusted toolbar or run `run-nova-servo.cmd -- --private`.
+NovaBrowser starts a separate desktop process and a separate Servo sidecar. The private browser profile has no file path, does not load the regular profile, never records visits, and does not save sessions. The renderer is initialized with `Opts { temporary_storage: true, config_dir: None, ..Default::default() }`. Startup fails closed unless the sidecar acknowledges private mode. Recovery retains that mode.
+
+Changes to settings and bookmarks are in-memory for the lifetime of this private window. Private windows are independent of one another. This is not anonymity from sites, network operators or the operating system. WebView2 still renders the trusted chrome; this does not claim a forensic guarantee against OS-level traces. Servo storage isolation and concurrent windows require local Windows integration tests before relying on private mode for sensitive browsing.
+
+Manual regression checks:
+
+- Open normal and private windows, visit a test origin, set a cookie and localStorage value, and verify they are not shared.
+- Close and reopen the private window; verify cookie/storage values, history and restored tabs do not persist.
+- Check that the regular browser-data.json does not change when using a private window alone.
+- Crash the private renderer; verify recovery remains private and history is still disabled.
+- Start with an old sidecar that does not acknowledge private mode; verify the private window fails to start rather than falling back to regular browsing.
