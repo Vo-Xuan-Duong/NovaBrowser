@@ -542,9 +542,53 @@ fn engine_thread(
     let mut recently_closed: Vec<SessionTab> = Vec::new();
     let mut frontend_ready = false;
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    let mut inactive_since = std::collections::HashMap::<String, std::time::Instant>::new();
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     let mut last_recovery: Option<std::time::Instant> = None;
 
     loop {
+        #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+        {
+            inactive_since.retain(|id, _| id != &active_id && tabs.iter().any(|tab| &tab.id == id));
+            let now = std::time::Instant::now();
+            for tab in &tabs {
+                if tab.id != active_id {
+                    inactive_since.entry(tab.id.clone()).or_insert(now);
+                }
+            }
+            let settings = browser_data.settings();
+            if frontend_ready && settings.memory_saver {
+                let delay = Duration::from_secs(u64::from(settings.sleep_minutes) * 60);
+                if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                    let mut changed = false;
+                    for tab in &mut tabs {
+                        if tab.id == active_id || tab.restore_url.is_some() ||
+                            !inactive_since.get(&tab.id).is_some_and(|since| since.elapsed() >= delay) {
+                            continue;
+                        }
+                        let Ok(url) = url::Url::parse(&tab.address) else { continue };
+                        if !matches!(url.scheme(), "http" | "https") { continue; }
+                        let Some(host) = url.host_str() else { continue };
+                        if settings.sleep_exclusions.split(|c: char| c.is_whitespace() || c == ',')
+                            .filter(|s| !s.is_empty()).any(|s| {
+                                let domain = s.trim_start_matches('.').to_ascii_lowercase();
+                                host == domain || host.ends_with(&format!(".{domain}"))
+                            }) { continue; }
+                        if bridge.send(servo_embed::Control::Close { tab: tab.id.clone() }).is_ok() {
+                            tab.restore_url = Some(tab.address.clone());
+                            tab.servo_can_back = false;
+                            tab.servo_can_forward = false;
+                            tab.servo_last_recorded_url = None;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        publish_tab_list(&app, &tabs, &active_id);
+                        persist_session(&browser_data, &tabs, &active_id);
+                    }
+                }
+            }
+        }
         match commands.recv_timeout(Duration::from_millis(500)) {
             Ok(Command::FrontendReady) => {
                 if frontend_ready { continue; }
@@ -1226,6 +1270,9 @@ fn browser_save_settings(
     show_home_button: bool,
     show_bookmarks_bar: bool,
     language: String,
+    memory_saver: Option<bool>,
+    sleep_minutes: Option<u32>,
+    sleep_exclusions: Option<String>,
 ) -> Result<BrowserSettings, String> {
     if !matches!(theme.as_str(), "light" | "dark" | "system") {
         return Err("Choose a valid appearance".to_string());
@@ -1247,10 +1294,14 @@ fn browser_save_settings(
     }
     let homepage = normalize_address_with_search(&homepage, &search_engine)
         .map_err(|error| error.to_string())?;
+    let previous = state.browser_data.settings();
     let settings = BrowserSettings {
         theme, homepage, startup, new_tab, search_engine, save_history,
         show_home_button, show_bookmarks_bar, language,
-    };
+        memory_saver: memory_saver.unwrap_or(previous.memory_saver),
+        sleep_minutes: sleep_minutes.unwrap_or(previous.sleep_minutes),
+        sleep_exclusions: sleep_exclusions.unwrap_or(previous.sleep_exclusions),
+    }.sanitized();
     state.browser_data.save_settings(settings.clone())?;
     Ok(settings)
 }
