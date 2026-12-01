@@ -11,12 +11,13 @@ publish = false
 # The existing browser and UI remain the default build.
 # Servo and V8 use incompatible ICU versions: build Servo in its own workspace.
 [features]
-default = []
+default = ["legacy-engine"]
+legacy-engine = ["dep:obscura-browser", "dep:obscura-render"]
 servo-embed = []
 
 [dependencies]
-obscura-browser = { workspace = true, features = ["render"] }
-obscura-render = { workspace = true, features = ["paint"] }
+obscura-browser = { workspace = true, features = ["render"], optional = true }
+obscura-render = { workspace = true, features = ["paint"], optional = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
