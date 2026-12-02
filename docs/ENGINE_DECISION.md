@@ -25,7 +25,7 @@ private IPC to a render-only helper in `engines/servo-native/`. The helper
 has its own Cargo workspace because Servo and Obscura/V8 need incompatible
 ICU bindings. Servo's event loop and page compositor are intended to draw
 inside a native child HWND beneath NovaBrowser's trusted chrome. It is opt-in with
-`--features servo-embed` and is **not yet Windows-compiled/accepted**.
+`--no-default-features --features servo-embed` and is **not yet Windows-compiled/accepted**.
 The experimental adapter supports independent WebView handles but still
 requires GPU/IME compatibility and window composition tests.
 
@@ -55,3 +55,14 @@ integration and known limitations. No GitHub Actions.
 
 References: https://doc.servo.org/servo/ and
 https://github.com/servo/servo/blob/main/components/servo/examples/winit_minimal.rs
+
+
+## Native chrome migration boundary
+
+Keep the current Tauri chrome as the compatibility baseline until a native
+replacement implements the browser-owned commands, tab events, omnibox,
+Home, Settings, localization, private windows and data-management screens.
+Do not introduce a second website engine to draw the shell. A native shell
+must reuse the existing browser state and IPC contract rather than duplicate
+profile and session management. Measure the complete process tree before and
+after migration. The portable build workflow does not remove WebView2.
