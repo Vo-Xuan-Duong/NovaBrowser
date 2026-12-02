@@ -357,13 +357,14 @@ fn browser_get_engine_mode() -> &'static str {
 fn browser_surface_layout(app: AppHandle, top: f64, visible: bool) -> Result<(), String> {
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     {
-        if !top.is_finite() || top < 0.0 { return Err("Invalid chrome boundary".into()); }
         let window = app.get_webview_window("main").ok_or("Browser window unavailable")?;
         let full = window.inner_size().map_err(|error| error.to_string())?;
         let scale = window.scale_factor().map_err(|error| error.to_string())?;
-        let top = (top * scale).round().clamp(0.0, f64::from(full.height)) as u32;
-        let show_page = visible && top < full.height;
-        let chrome_height = if show_page { top.max(1) } else { full.height.max(1) };
+        let layout = shell_host::SurfaceLayout::from_css_boundary(
+            full.width, full.height, scale, top, visible,
+        ).map_err(str::to_owned)?;
+        let show_page = layout.show_page;
+        let chrome_height = layout.chrome_height;
         let chrome = app.get_webview("main").ok_or("Browser chrome webview missing")?;
         chrome.set_bounds(tauri::Rect {
             position: tauri::PhysicalPosition::new(0, 0).into(),
@@ -376,7 +377,7 @@ fn browser_surface_layout(app: AppHandle, top: f64, visible: bool) -> Result<(),
         }
         app.state::<servo_embed::ServoBridge>()
             .send(servo_embed::Control::Layout {
-                top, width: full.width, height: full.height.saturating_sub(top),
+                top: layout.top, width: layout.width, height: layout.height,
                 visible: show_page,
             })?;
     }
