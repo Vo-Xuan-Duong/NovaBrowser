@@ -1154,3 +1154,51 @@ pub(crate) fn engine_thread(
     runtime.block_on(async move { drop(tabs) });
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use serde_json::Value;
+
+    struct MockShell {
+        commands: mpsc::Sender<Command>,
+        events: RefCell<Vec<(String, Value)>>,
+    }
+
+    impl ShellHost for MockShell {
+        fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), String> {
+            self.events.borrow_mut().push((event.into(),
+                serde_json::to_value(payload).map_err(|e| e.to_string())?));
+            Ok(())
+        }
+        fn commands(&self) -> &mpsc::Sender<Command> { &self.commands }
+        #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+        fn renderer(&self) -> Option<&crate::servo_embed::ServoBridge> { None }
+        #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+        fn focus_address(&self) {}
+    }
+
+    #[test]
+    fn browser_metadata_is_published_without_a_webview_or_window() {
+        let (commands, _rx) = mpsc::channel();
+        let host = MockShell { commands, events: RefCell::new(Vec::new()) };
+        let home = BrowserTab::new("nova-tab-1".into(), None, Viewport::DEFAULT);
+        let mut sleeping = BrowserTab::new("nova-tab-2".into(), None, Viewport::DEFAULT);
+        sleeping.address = "https://example.org/".into();
+        sleeping.title = "Example".into();
+        sleeping.restore_url = Some(sleeping.address.clone());
+        publish_tab_list(&host, &[home, sleeping], "nova-tab-1");
+        report(&host, None, "Navigation error: test".into(), false);
+        let events = host.events.borrow();
+        assert_eq!(events[0].0, "browser-tabs");
+        let tabs = events[0].1.as_array().unwrap();
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0]["active"], serde_json::json!(true));
+        assert_eq!(tabs[1]["sleeping"], serde_json::json!(true));
+        assert_eq!(tabs[1]["address"], serde_json::json!("https://example.org/"));
+        assert_eq!(events[1].0, "browser-status");
+        assert_eq!(events[1].1["showStatus"], serde_json::json!(true));
+        assert_eq!(events[1].1["loading"], serde_json::json!(false));
+    }
+}
