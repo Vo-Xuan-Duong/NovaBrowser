@@ -405,6 +405,44 @@ impl Ui {
         }
     }
 
+    fn tab_menu(&mut self, source: HWND, position: LPARAM) {
+        let Some(index) = self.controls.tabs.iter().position(|hwnd| *hwnd == source) else { return; };
+        let Some(tab) = self.model.tabs.get(index).cloned() else { return; };
+        unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() { return; }
+            let sleepable = !tab.active && !tab.sleeping &&
+                crate::engine_api::external_page_url(&tab.address).is_ok();
+            for (id, key, enabled) in [
+                (1, "New tab", self.model.tabs.len() < MAX_TABS),
+                (2, "Reopen closed tab", true),
+                (3, "Close tab", tab.closable),
+                (4, if tab.sleeping { "Wake tab" } else { "Sleep tab" }, tab.sleeping || sleepable),
+            ] {
+                AppendMenuW(menu, MF_STRING | if enabled { 0 } else { MF_GRAYED },
+                    id, wide(self.locale.t(key)).as_ptr());
+            }
+            let (x, y) = if position == -1 {
+                let mut rect = RECT::default();
+                GetWindowRect(source, &mut rect);
+                (rect.left, rect.bottom)
+            } else {
+                ((position as u16 as i16) as i32, ((position >> 16) as u16 as i16) as i32)
+            };
+            let choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                x, y, 0, self.window, std::ptr::null());
+            DestroyMenu(menu);
+            match choice {
+                1 => self.command(NEW_TAB),
+                2 => { self.open_page(Page::Browser); self.send(Command::ReopenTab); }
+                3 if tab.closable => self.send(Command::CloseTab(tab.id)),
+                4 if tab.sleeping => self.activate(index),
+                4 if sleepable => self.send(Command::SleepTab(tab.id)),
+                _ => {}
+            }
+        }
+    }
+
     fn keyboard(&mut self, key: u32) -> bool {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
@@ -424,7 +462,23 @@ impl Ui {
             self.open_page(Page::Browser);
             return true;
         }
-        if !ctrl { return false; }
+        if !ctrl {
+            if key == VK_TAB as u32 {
+                unsafe {
+                    let focused = GetFocus();
+                    let next = GetNextDlgTabItem(self.window, focused, shift as i32);
+                    if !next.is_null() { SetFocus(next); return true; }
+                }
+            }
+            if key == 0x5D || (shift && key == 0x79) { // Context menu / Shift+F10
+                let focused = unsafe { GetFocus() };
+                if self.controls.tabs.contains(&focused) {
+                    self.tab_menu(focused, -1);
+                    return true;
+                }
+            }
+            return false;
+        }
         match key {
             0x4C => self.focus_address(), // L
             0x54 if shift => { self.open_page(Page::Browser); self.send(Command::ReopenTab); } // T
@@ -471,6 +525,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
             with_ui(|ui| {
                 if ui.store.settings().theme == "system" { let _ = ui.apply_appearance(); }
             });
+            0
+        }
+        WM_CONTEXTMENU => {
+            let source = wparam as HWND;
+            with_ui(|ui| ui.tab_menu(source, lparam));
             0
         }
         WM_COMMAND => {
