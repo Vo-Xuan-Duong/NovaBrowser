@@ -195,3 +195,33 @@ checkboxes, combo dropdowns, title bar) may retain Windows system styling.
 Website colors and arbitrary engine messages are not translated or recolored.
 The source contract tests do not validate actual HWND composition, keyboard
 focus, dropdown positioning, profile writes or renderer behavior on Windows.
+
+
+### Native control styling and tab actions
+
+The native preview now uses shared owner-drawn Win32 push buttons for its
+toolbar, tabs and internal-page actions. The renderer draws rounded borders,
+distinct hover/pressed/active/disabled states and focus outlines from the
+existing palette. The standard BUTTON HWND retains its text label and click
+and keyboard behavior. The icon-only navigation controls use a curated subset
+of Lucide paths adapted to GDI polylines from the existing local SVG registry
+(see `crates/nova-desktop/ui/LUCIDE_LICENSE`). No new rendering framework,
+icon font or network asset loader is introduced.
+
+Right-click a tab (or use the context-menu key / Shift+F10 with tab focus)
+to open a new tab, reopen a closed tab, close the selected tab, or sleep/wake
+a background tab. Actions use the existing runtime commands. Tab/Shift+Tab
+traverses native chrome controls. The menu itself, edit fields, checkboxes,
+combo boxes and title bar still use Windows native styling. The GDI icons
+approximate curves rather than rasterizing the original SVG.
+
+Local Windows acceptance checks:
+- Verify toolbar clicks, Space activation and Tab/Shift+Tab traversal.
+- Verify active, hover, pressed, focus and disabled states in both palettes.
+- Change EN/VI language and DPI (100%, 150%, 200%); verify labels and icons.
+- Use the tab context menu on active, background and sleeping tabs.
+- Confirm Settings/Home still hide the Servo child surface and return focus.
+- Watch GDI handle counts after repeated repaint and appearance changes.
+
+Run `check-nova-native.cmd` and `run-nova-native.cmd` on Windows. Source
+contract checks alone do not establish compilation or runtime correctness.
