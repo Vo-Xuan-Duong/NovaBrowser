@@ -77,6 +77,7 @@ impl Language {
             "Untitled page" => "Trang không có tiêu đề",
             "Page loaded" => "Đã tải trang",
             "Sleep tab" => "Cho tab ngủ",
+            "Reopen closed tab" => "Mở lại tab đã đóng",
             "Wake tab" => "Đánh thức tab",
             _ => key,
         }
