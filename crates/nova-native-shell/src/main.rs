@@ -18,7 +18,9 @@ mod shell_host;
 mod storage;
 #[path = "../../nova-desktop/src/viewport.rs"]
 mod viewport;
+mod controls;
 mod model;
+mod pages;
 mod win32;
 
 fn main() {
