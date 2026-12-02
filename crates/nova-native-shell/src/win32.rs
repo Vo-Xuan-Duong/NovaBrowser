@@ -6,13 +6,15 @@ use std::sync::{mpsc, Arc};
 use serde::Serialize;
 use serde_json::Value;
 use windows_sys::Win32::Foundation::{HWND, HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetStockObject, GetSysColorBrush, COLOR_WINDOW, DEFAULT_GUI_FONT};
+use windows_sys::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_WINDOW};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_RETURN, VK_SHIFT, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::model::Model;
+use crate::controls::{self as c, wide, os_error};
+use crate::pages::{self, Page, Pages};
 use crate::servo_embed::{self, Control, ServoBridge};
 use crate::shell_host::{Command, ShellHost, SurfaceLayout};
 use crate::storage::{BrowserDataStore, MAX_TABS};
@@ -27,7 +29,7 @@ const HOME: u16 = 205;
 const GO: u16 = 206;
 const ADDRESS: u16 = 207;
 const TIMER_ID: usize = 1;
-const CHROME_HEIGHT: f64 = 108.0;
+const CHROME_HEIGHT: f64 = 136.0;
 // Win32 edit messages and static-control styles (winuser.h). Keep the
 // basic controls independent of the common-controls binding feature.
 const EM_LIMITTEXT: u32 = 0x00C5;
@@ -59,14 +61,6 @@ thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().filter(|c| *c != 0).chain(std::iter::once(0)).collect()
-}
-
-fn os_error(context: &str) -> String {
-    format!("{context}: {}", std::io::Error::last_os_error())
-}
-
 fn with_ui(f: impl FnOnce(&mut Ui)) {
     UI.with(|cell| {
         // Win32 may synchronously send notifications during control updates.
@@ -92,16 +86,7 @@ struct Controls {
 
 impl Controls {
     unsafe fn create(parent: HWND, instance: HINSTANCE) -> Result<Self, String> {
-        unsafe fn child(parent: HWND, instance: HINSTANCE, class: &str, title: &str,
-            id: u16, style: u32, ex: u32) -> Result<HWND, String> {
-            let hwnd = CreateWindowExW(ex, wide(class).as_ptr(), wide(title).as_ptr(),
-                WS_CHILD | style, 0, 0, 1, 1, parent, id as usize as HMENU,
-                instance, null_mut());
-            if hwnd.is_null() { return Err(os_error("CreateWindowExW (control)")); }
-            SendMessageW(hwnd, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT as i32) as WPARAM, 1);
-            Ok(hwnd)
-        }
-        let button = |title, id| child(parent, instance, "BUTTON", title, id,
+        let button = |title, id| c::child(parent, instance, "BUTTON", title, id,
             WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32, 0);
         let mut tabs = Vec::with_capacity(MAX_TABS);
         for index in 0..MAX_TABS {
@@ -109,7 +94,7 @@ impl Controls {
             ShowWindow(tab, SW_HIDE);
             tabs.push(tab);
         }
-        let address = child(parent, instance, "EDIT", "", ADDRESS,
+        let address = c::child(parent, instance, "EDIT", "", ADDRESS,
             WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE)?;
         SendMessageW(address, EM_LIMITTEXT, 4096, 0);
         Ok(Self {
@@ -122,10 +107,10 @@ impl Controls {
             home: button("Home", HOME)?,
             address,
             go: button("Go", GO)?,
-            status: child(parent, instance, "STATIC", "Starting Servo…", 0,
+            status: c::child(parent, instance, "STATIC", "Starting Servo…", 0,
                 WS_VISIBLE | SS_LEFT as u32, 0)?,
-            welcome: child(parent, instance, "STATIC",
-                "NovaBrowser • Native preview\r\nEnter a URL or search term above.\r\nCtrl+L: address · Ctrl+T: new tab · Ctrl+Shift+T: reopen tab\r\nSettings and data management remain in the compatibility shell.",
+            welcome: c::child(parent, instance, "STATIC",
+                "NovaBrowser • Native preview\r\nNo live website. Enter an address or open Home.",
                 0, WS_VISIBLE | SS_CENTER as u32, 0)?,
         })
     }
@@ -134,6 +119,8 @@ impl Controls {
 struct Ui {
     window: HWND,
     controls: Controls,
+    pages: Pages,
+    store: Arc<BrowserDataStore>,
     model: Model,
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<UiEvent>,
@@ -151,6 +138,7 @@ impl Ui {
     }
 
     fn activate(&mut self, index: usize) {
+        self.open_page(Page::Browser);
         if let Some(tab) = self.model.tabs.get(index) {
             self.send(Command::ActivateTab(tab.id.clone()));
         }
@@ -168,7 +156,7 @@ impl Ui {
         let raw = String::from_utf16_lossy(&buf[..(n.max(0) as usize).min(4096)]);
         if raw.trim().is_empty() { return; }
         unsafe { SetFocus(self.window); }
-        self.send(Command::Navigate(raw));
+        self.navigate_to(raw);
     }
 
     fn focus_address(&self) {
@@ -178,15 +166,76 @@ impl Ui {
         }
     }
 
+    fn open_page(&mut self, page: Page) {
+        unsafe { self.pages.open_page(page, &self.store); }
+        self.layout(true);
+        self.refresh(false);
+    }
+
+    fn navigate_to(&mut self, raw: String) {
+        if raw.trim().is_empty() { return; }
+        self.open_page(Page::Browser);
+        self.send(Command::Navigate(raw));
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let result = (|| {
+            let url = crate::engine_api::external_page_url(&self.model.address)?.to_string();
+            let title = self.model.active().map(|tab| tab.title.clone()).unwrap_or_else(|| url.clone());
+            self.store.toggle_bookmark(title, url)
+        })();
+        self.model.status = match result {
+            Ok(true) => "Bookmark saved".into(),
+            Ok(false) => "Bookmark removed".into(),
+            Err(error) => error,
+        };
+        if self.pages.page == Page::Bookmarks { unsafe { self.pages.refresh_library(&self.store); } }
+        self.refresh(false);
+    }
+
+    fn finish_action(&mut self, result: Result<(), String>, message: &str) {
+        self.model.status = match result { Ok(()) => message.into(), Err(error) => error };
+        self.refresh(false);
+    }
+
     fn command(&mut self, id: u16) {
         match id {
-            NEW_TAB => self.send(Command::NewTab),
-            CLOSE_TAB => self.close_tab(),
-            BACK => self.send(Command::Back),
-            FORWARD => self.send(Command::Forward),
-            RELOAD => self.send(Command::Reload),
-            HOME => self.send(Command::Navigate("nova://home".into())),
+            NEW_TAB => { self.open_page(Page::Browser); self.send(Command::NewTab); }
+            CLOSE_TAB => { self.open_page(Page::Browser); self.close_tab(); }
+            BACK => if self.pages.page != Page::Browser { self.open_page(Page::Browser); } else { self.send(Command::Back); },
+            FORWARD => { self.open_page(Page::Browser); self.send(Command::Forward); }
+            RELOAD => { self.open_page(Page::Browser); self.send(Command::Reload); }
+            HOME => self.navigate_to("nova://home".into()),
             GO => self.navigate(),
+            pages::SETTINGS | pages::GENERAL => self.open_page(Page::General),
+            pages::PERFORMANCE => self.open_page(Page::Performance),
+            pages::BOOKMARKS => self.open_page(Page::Bookmarks),
+            pages::HISTORY => self.open_page(Page::History),
+            pages::RETURN => self.open_page(Page::Browser),
+            pages::BOOKMARK_CURRENT => self.toggle_bookmark(),
+            pages::SAVE_SETTINGS if self.pages.page.settings() => {
+                let result = unsafe { self.pages.save_settings(&self.store) };
+                self.finish_action(result, "Settings saved");
+            }
+            pages::RESET_SETTINGS if self.pages.page.settings() => {
+                unsafe { self.pages.fill_settings(&self.store.settings(), self.store.is_private()); }
+                self.finish_action(Ok(()), "Changes discarded");
+            }
+            pages::LIBRARY_FILTER if self.pages.page.library() => unsafe { self.pages.refresh_library(&self.store); }
+            pages::LIBRARY_OPEN if self.pages.page.library() => {
+                if let Some(url) = unsafe { self.pages.selected_url() } { self.navigate_to(url); }
+            }
+            pages::LIBRARY_REMOVE => {
+                let result = unsafe { self.pages.remove_bookmark(&self.store) };
+                self.finish_action(result, "Bookmark removed");
+            }
+            pages::LIBRARY_CLEAR => {
+                let result = unsafe { self.pages.clear_library(self.window, &self.store) };
+                self.finish_action(result, "");
+            }
+            pages::HOME_GO => { let query = unsafe { self.pages.home_query() }; self.navigate_to(query); }
+            pages::HOME_GITHUB => self.navigate_to("https://github.com/".into()),
+            pages::HOME_WIKI => self.navigate_to("https://www.wikipedia.org/".into()),
             n if n >= TAB_BASE && n < TAB_BASE + MAX_TABS as u16 => self.activate((n - TAB_BASE) as usize),
             _ => {}
         }
@@ -242,8 +291,11 @@ impl Ui {
             }
             EnableWindow(self.controls.new_tab, (self.model.tabs.len() < MAX_TABS) as i32);
             EnableWindow(self.controls.close_tab, self.model.active().is_some_and(|tab| tab.closable) as i32);
-            EnableWindow(self.controls.back, self.model.can_back as i32);
+            EnableWindow(self.controls.back, (self.model.can_back || self.pages.page != Page::Browser) as i32);
             EnableWindow(self.controls.forward, self.model.can_forward as i32);
+            let bookmarkable = crate::engine_api::external_page_url(&self.model.address).is_ok();
+            EnableWindow(self.pages.bookmark_current, bookmarkable as i32);
+            c::set_text(self.pages.bookmark_current, if bookmarkable && self.store.is_bookmarked(&self.model.address) { "Bookmarked" } else { "Bookmark" });
             if replace_address || GetFocus() != self.controls.address {
                 SetWindowTextW(self.controls.address, wide(&self.model.address).as_ptr());
             }
@@ -262,7 +314,7 @@ impl Ui {
             let width = rect.right.saturating_sub(rect.left).max(0) as u32;
             let height = rect.bottom.saturating_sub(rect.top).max(0) as u32;
             let scale = f64::from(GetDpiForWindow(self.window).max(96)) / 96.0;
-            let page_visible = self.model.show_page() && IsIconic(self.window) == 0 && self.renderer.is_running();
+            let page_visible = self.pages.page == Page::Browser && self.model.show_page() && IsIconic(self.window) == 0 && self.renderer.is_running();
             let Ok(layout) = SurfaceLayout::from_css_boundary(width, height, scale, CHROME_HEIGHT, page_visible) else { return; };
             let px = |n: f64| (n * scale).round() as i32;
             let w = width as i32;
@@ -293,9 +345,11 @@ impl Ui {
             let address_w = (w - x - go_w - margin - gap).max(1);
             MoveWindow(self.controls.address, x, y, address_w, h, 1);
             MoveWindow(self.controls.go, x + address_w + gap, y, go_w, h, 1);
-            MoveWindow(self.controls.status, margin, px(80.0), (w - 2 * margin).max(1), px(22.0), 1);
-            MoveWindow(self.controls.welcome, margin, px(146.0), (w - 2 * margin).max(1), px(120.0), 1);
-            ShowWindow(self.controls.welcome, if layout.show_page { SW_HIDE } else { SW_SHOWNA });
+            MoveWindow(self.controls.status, margin, px(109.0), (w - 2 * margin).max(1), px(22.0), 1);
+            MoveWindow(self.controls.welcome, margin, px(166.0), (w - 2 * margin).max(1), px(120.0), 1);
+            let home = self.model.address.is_empty() || self.model.address == "nova://home";
+            c::visible(self.controls.welcome, self.pages.page == Page::Browser && !home && !layout.show_page);
+            self.pages.layout(w, height as i32, scale, px(CHROME_HEIGHT), home);
             if force || self.last_layout != Some(layout) {
                 if self.renderer.send(Control::Layout {
                     top: layout.top, width: layout.width, height: layout.height, visible: layout.show_page,
@@ -315,12 +369,23 @@ impl Ui {
             self.navigate();
             return true;
         }
+        if key == VK_RETURN as u32 && unsafe { GetFocus() } == self.pages.home_input {
+            self.command(pages::HOME_GO);
+            return true;
+        }
+        if key == 0x1B && self.pages.page != Page::Browser {
+            self.open_page(Page::Browser);
+            return true;
+        }
         if !ctrl { return false; }
         match key {
             0x4C => self.focus_address(), // L
-            0x54 if shift => self.send(Command::ReopenTab), // T
-            0x54 => self.send(Command::NewTab),
-            0x57 => self.close_tab(), // W
+            0x54 if shift => { self.open_page(Page::Browser); self.send(Command::ReopenTab); } // T
+            0x54 => self.command(NEW_TAB),
+            0x57 => self.command(CLOSE_TAB), // W
+            0x48 => self.command(pages::HISTORY), // H
+            0x44 => self.command(pages::BOOKMARK_CURRENT), // D
+            0x42 if shift => self.command(pages::BOOKMARKS), // Shift+B
             0x52 => self.send(Command::Reload), // R
             n if n == VK_TAB as u32 => self.send(Command::ServoCycleTab(shift)),
             n @ 0x31..=0x38 => self.activate((n - 0x31) as usize),
@@ -345,7 +410,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
                 let info = &mut *(lparam as *mut MINMAXINFO);
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 info.ptMinTrackSize.x = (740 * dpi / 96) as i32;
-                info.ptMinTrackSize.y = (440 * dpi / 96) as i32;
+                info.ptMinTrackSize.y = (540 * dpi / 96) as i32;
             }
             0
         }
@@ -405,6 +470,10 @@ pub(crate) fn run() -> Result<(), String> {
             Ok(value) => value,
             Err(error) => { DestroyWindow(window); return Err(error); }
         };
+        let pages = match Pages::create(window, instance) {
+            Ok(value) => value,
+            Err(error) => { DestroyWindow(window); return Err(error); }
+        };
         let (commands, receiver) = mpsc::channel();
         let (events, event_receiver) = mpsc::channel();
         let renderer = match servo_embed::start(window as isize, commands.clone(), private_mode) {
@@ -412,13 +481,14 @@ pub(crate) fn run() -> Result<(), String> {
             Err(error) => { DestroyWindow(window); return Err(error); }
         };
         let host = NativeHost { commands: commands.clone(), events, renderer: renderer.clone() };
+        let store = browser_data.clone();
         let worker = match std::thread::Builder::new().name("nova-engine".into()).stack_size(8 * 1024 * 1024)
             .spawn(move || crate::browser_runtime::engine_thread(host, browser_data, receiver)) {
             Ok(worker) => worker,
             Err(error) => { DestroyWindow(window); return Err(error.to_string()); }
         };
         UI.with(|slot| *slot.borrow_mut() = Some(Ui {
-            window, controls, model: Model::default(), commands: commands.clone(),
+            window, controls, pages, store, model: Model::default(), commands: commands.clone(),
             events: event_receiver, renderer: renderer.clone(), last_layout: None, private_mode,
         }));
         let timer = SetTimer(window, TIMER_ID, 25, None);
