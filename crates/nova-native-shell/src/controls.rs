@@ -15,7 +15,7 @@ pub(crate) unsafe fn child(parent: HWND, instance: HINSTANCE, class: &str, title
     let hwnd = CreateWindowExW(ex, wide(class).as_ptr(), wide(title).as_ptr(),
         WS_CHILD | style, 0, 0, 1, 1, parent, id as usize as HMENU, instance, null_mut());
     if hwnd.is_null() { return Err(os_error("CreateWindowExW (control)")); }
-    SendMessageW(hwnd, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT as i32) as WPARAM, 1);
+    SendMessageW(hwnd, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as WPARAM, 1);
     Ok(hwnd)
 }
 pub(crate) unsafe fn button(parent: HWND, instance: HINSTANCE, title: &str, id: u16) -> Result<HWND, String> {
@@ -59,11 +59,14 @@ pub(crate) unsafe fn selected(hwnd: HWND) -> Option<usize> {
 pub(crate) unsafe fn list_selected(hwnd: HWND) -> Option<usize> {
     usize::try_from(SendMessageW(hwnd, 0x0188, 0, 0)).ok()
 }
-pub(crate) unsafe fn set_list(hwnd: HWND, items: &[String]) {
+pub(crate) unsafe fn set_list(hwnd: HWND, items: &[String]) -> usize {
+    let mut inserted = 0;
     SendMessageW(hwnd, 0x0184, 0, 0);
     for item in items {
         if SendMessageW(hwnd, 0x0180, 0, wide(item).as_ptr() as isize) < 0 { break; }
+        inserted += 1;
     }
+    inserted
 }
 pub(crate) unsafe fn visible(hwnd: HWND, show: bool) {
     ShowWindow(hwnd, if show { SW_SHOWNA } else { SW_HIDE });
