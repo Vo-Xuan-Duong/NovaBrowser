@@ -91,7 +91,7 @@ struct Controls {
 impl Controls {
     unsafe fn create(parent: HWND, instance: HINSTANCE) -> Result<Self, String> {
         let button = |title, id| c::child(parent, instance, "BUTTON", title, id,
-            WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32, 0);
+            WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32, 0);
         let mut tabs = Vec::with_capacity(MAX_TABS);
         for index in 0..MAX_TABS {
             let tab = button("", TAB_BASE + index as u16)?;
@@ -103,7 +103,7 @@ impl Controls {
         SendMessageW(address, EM_LIMITTEXT, 4096, 0);
         Ok(Self {
             tabs,
-            new_tab: button("+", NEW_TAB)?,
+            new_tab: button("New tab", NEW_TAB)?,
             close_tab: button("Close tab", CLOSE_TAB)?,
             back: button("Back", BACK)?,
             forward: button("Forward", FORWARD)?,
@@ -204,10 +204,11 @@ impl Ui {
         let theme = Theme::new(&settings.theme)?;
         self.locale = Language::resolve(&settings.language, &system_locale());
         self.theme = theme;
+        crate::button_style::set_palette(self.theme.palette);
         unsafe {
             self.pages.localize(self.locale);
             for (hwnd, key) in [
-                (self.controls.back,"Back"), (self.controls.forward,"Forward"),
+                (self.controls.new_tab,"New tab"), (self.controls.back,"Back"), (self.controls.forward,"Forward"),
                 (self.controls.reload,"Reload"), (self.controls.home,"Home"),
                 (self.controls.go,"Go"), (self.controls.close_tab,"Close tab"),
                 (self.controls.welcome,"No live website. Enter an address or open Home."),
@@ -310,7 +311,7 @@ impl Ui {
             for (index, hwnd) in self.controls.tabs.iter().enumerate() {
                 if let Some(tab) = self.model.tabs.get(index) {
                     let title: String = if tab.address.is_empty() || tab.address == "nova://home" { self.locale.t(&tab.title) } else { &tab.title }.chars().take(32).collect();
-                    let marker = if tab.active { "● " } else if tab.sleeping { "◌ " } else { "" };
+                    let marker = if tab.sleeping { "◌ " } else { "" };
                     SetWindowTextW(*hwnd, wide(&format!("{marker}{title}")).as_ptr());
                     ShowWindow(*hwnd, SW_SHOWNA);
                 } else {
@@ -323,7 +324,21 @@ impl Ui {
             EnableWindow(self.controls.forward, self.model.can_forward as i32);
             let bookmarkable = crate::engine_api::external_page_url(&self.model.address).is_ok();
             EnableWindow(self.pages.bookmark_current, bookmarkable as i32);
-            c::set_text(self.pages.bookmark_current, self.locale.t(if bookmarkable && self.store.is_bookmarked(&self.model.address) { "Bookmarked" } else { "Bookmark" }));
+            let bookmarked = bookmarkable && self.store.is_bookmarked(&self.model.address);
+            c::set_text(self.pages.bookmark_current, self.locale.t(if bookmarked { "Bookmarked" } else { "Bookmark" }));
+            let mut active = Vec::with_capacity(4);
+            if let Some(index) = self.model.tabs.iter().position(|tab| tab.active) {
+                active.push(u32::from(TAB_BASE) + index as u32);
+            }
+            match self.pages.page {
+                Page::General => active.extend([u32::from(pages::SETTINGS), u32::from(pages::GENERAL)]),
+                Page::Performance => active.extend([u32::from(pages::SETTINGS), u32::from(pages::PERFORMANCE)]),
+                Page::Bookmarks => active.push(u32::from(pages::BOOKMARKS)),
+                Page::History => active.push(u32::from(pages::HISTORY)),
+                Page::Browser => {}
+            }
+            if bookmarked { active.push(u32::from(pages::BOOKMARK_CURRENT)); }
+            crate::button_style::active(self.window, &active);
             if replace_address || GetFocus() != self.controls.address {
                 SetWindowTextW(self.controls.address, wide(&self.model.address).as_ptr());
             }
@@ -363,13 +378,13 @@ impl Ui {
             let y = px(42.0);
             let h = px(30.0);
             let mut x = margin;
-            for (hwnd, logical_width) in [(self.controls.back, 74.0), (self.controls.forward, 74.0),
-                (self.controls.reload, 74.0), (self.controls.home, 82.0)] {
+            for (hwnd, logical_width) in [(self.controls.back, 34.0), (self.controls.forward, 34.0),
+                (self.controls.reload, 34.0), (self.controls.home, 34.0)] {
                 let bw = px(logical_width);
                 MoveWindow(hwnd, x, y, bw, h, 1);
                 x += bw + gap;
             }
-            let go_w = px(48.0);
+            let go_w = px(36.0);
             let address_w = (w - x - go_w - margin - gap).max(1);
             MoveWindow(self.controls.address, x, y, address_w, h, 1);
             MoveWindow(self.controls.go, x + address_w + gap, y, go_w, h, 1);
@@ -429,6 +444,10 @@ impl Ui {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
+        WM_DRAWITEM if lparam != 0 => {
+            if crate::button_style::draw(&*(lparam as *const DRAWITEMSTRUCT)) { 1 }
+            else { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             let mut brush = 0;
             with_ui(|ui| {
@@ -465,7 +484,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
             0
         }
         WM_SIZE => { with_ui(|ui| ui.layout(false)); 0 }
-        WM_TIMER if wparam == TIMER_ID => { with_ui(Ui::drain_events); 0 }
+        WM_TIMER if wparam == TIMER_ID => {
+            crate::button_style::update_hover(hwnd);
+            with_ui(Ui::drain_events);
+            0
+        }
         WM_GETMINMAXINFO => {
             if !((lparam as *mut MINMAXINFO).is_null()) {
                 let info = &mut *(lparam as *mut MINMAXINFO);
@@ -571,8 +594,9 @@ pub(crate) fn run() -> Result<(), String> {
             UI.with(|slot| { slot.borrow_mut().take(); });
             return Err(error);
         }
+        with_ui(|ui| { let _ = ui.apply_appearance(); ui.refresh(true); ui.layout(true); });
         ShowWindow(window, SW_SHOW);
-        with_ui(|ui| { let _ = ui.apply_appearance(); ui.refresh(true); ui.layout(true); ui.focus_address(); });
+        with_ui(|ui| ui.focus_address());
         let _ = commands.send(Command::FrontendReady);
         let mut message = MSG::default();
         let result = loop {
