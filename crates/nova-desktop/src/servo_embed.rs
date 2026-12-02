@@ -13,9 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
 use url::Url;
-use crate::Command;
+use crate::shell_host::Command;
 
 #[derive(Debug)]
 pub enum Control {
@@ -52,14 +51,15 @@ impl Drop for Process {
 pub struct ServoBridge {
     process: Arc<Mutex<Arc<Process>>>,
     private_mode: bool,
+    parent: isize,
 }
 impl ServoBridge {
     pub fn is_running(&self) -> bool {
         self.process.lock().map(|p| p.alive.load(Ordering::Acquire)).unwrap_or(false)
     }
 
-    pub fn restart(&self, app: &AppHandle, browser: mpsc::Sender<Command>) -> Result<(), String> {
-        let replacement = start(app, browser, self.private_mode)?;
+    pub fn restart(&self, browser: mpsc::Sender<Command>) -> Result<(), String> {
+        let replacement = start(self.parent, browser, self.private_mode)?;
         let next = replacement.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
         *self.process.lock().map_err(|_| "Servo process lock poisoned")? = next;
         Ok(())
@@ -181,10 +181,8 @@ fn dispatch_event(msg: &Value, browser: &mpsc::Sender<Command>) -> Result<bool, 
     Ok(false)
 }
 
-pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>, private_mode: bool) -> Result<ServoBridge, String> {
-    let parent = app.get_webview_window("main")
-        .ok_or("NovaBrowser window unavailable")?
-        .hwnd().map_err(|e| e.to_string())?.0 as isize;
+/// The host supplies its native HWND; no dependency on Tauri or WebView2.
+pub fn start(parent: isize, browser: mpsc::Sender<Command>, private_mode: bool) -> Result<ServoBridge, String> {
     if parent == 0 { return Err("Invalid NovaBrowser parent HWND".into()); }
     let binary = binary_path();
     if !binary.is_file() {
@@ -246,7 +244,7 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>, private_mode: bool
             }
         }).map_err(|e| e.to_string())?;
     match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(())) => Ok(ServoBridge { process: Arc::new(Mutex::new(process)), private_mode }),
+        Ok(Ok(())) => Ok(ServoBridge { process: Arc::new(Mutex::new(process)), private_mode, parent }),
         Ok(Err(error)) => Err(format!("Servo renderer startup failed: {error}")),
         Err(_) => Err("Servo renderer startup timed out; check stderr".into()),
     }
