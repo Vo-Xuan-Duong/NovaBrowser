@@ -36,11 +36,13 @@ pub unsafe fn draw(dc: HDC, icon: Icon, x: i32, y: i32, size: i32, color: u32) {
     let old = SelectObject(dc, pen);
     if !old.is_null() {
         for path in paths(icon) {
-            let points: Vec<POINT> = path.iter().map(|&(px,py)| POINT {
-                x: x + (px * size as f32 / 24.).round() as i32,
-                y: y + (py * size as f32 / 24.).round() as i32,
-            }).collect();
-            Polyline(dc, points.as_ptr(), points.len() as i32);
+            let mut points = [POINT { x: 0, y: 0 }; 32];
+            if path.len() > points.len() { continue; }
+            for (point, &(px,py)) in points.iter_mut().zip(path.iter()) {
+                *point = POINT { x: x + (px * size as f32 / 24.).round() as i32,
+                    y: y + (py * size as f32 / 24.).round() as i32 };
+            }
+            Polyline(dc, points.as_ptr(), path.len() as i32);
         }
         SelectObject(dc, old);
     }
@@ -53,7 +55,7 @@ mod tests {
     fn stroke_paths_stay_inside_lucide_viewbox() {
         for icon in [Icon::Back,Icon::Forward,Icon::Reload,Icon::Home,Icon::Plus,Icon::Close,Icon::Bookmark,Icon::BookmarkCheck,Icon::History,Icon::Settings,Icon::Search,Icon::Check,Icon::Trash,Icon::Globe] {
             for path in paths(icon) {
-                assert!(path.len() >= 2);
+                assert!((2..=32).contains(&path.len()));
                 assert!(path.iter().all(|&(x,y)| (0. ..=24.).contains(&x) && (0. ..=24.).contains(&y)));
             }
         }
