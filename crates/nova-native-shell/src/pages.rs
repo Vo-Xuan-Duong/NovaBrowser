@@ -3,6 +3,7 @@ use windows_sys::Win32::Foundation::{HWND, HINSTANCE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONWARNING, IDYES};
 use crate::controls as c;
+use crate::locale::Language;
 use crate::storage::{BrowserDataStore, BrowserSettings};
 use crate::engine_api::external_page_url;
 
@@ -60,6 +61,11 @@ pub struct Pages {
     startup: HWND,
     new_tab: HWND,
     save_history: HWND,
+    theme: HWND,
+    language: HWND,
+    appearance_label: HWND,
+    language_label: HWND,
+    locale: Language,
     performance_labels: Vec<HWND>,
     memory_saver: HWND,
     sleep_minutes: HWND,
@@ -81,6 +87,8 @@ pub struct Pages {
     entries: Vec<Entry>,
 }
 
+const THEMES: &[&str] = &["system", "light", "dark"];
+const LANGUAGES: &[&str] = &["system", "en", "vi"];
 const PROVIDERS: &[&str] = &["google", "bing", "duckduckgo"];
 const STARTUP: &[&str] = &["restore", "homepage"];
 const NEW_TABS: &[&str] = &["nova", "homepage", "blank"];
@@ -123,6 +131,11 @@ impl Pages {
             startup: combo(332, &["Restore last session", "Open homepage"])?,
             new_tab: combo(333, &["Nova Home", "Homepage", "Blank page"])?,
             save_history: check("Save browsing history", 334)?,
+            theme: combo(341, &["System","Light","Dark"])?,
+            language: combo(342, &["System","English","Vietnamese"])?,
+            appearance_label: l("Appearance")?,
+            language_label: l("Language")?,
+            locale: Language::En,
             performance_labels: vec![l("Sleep inactive tabs after (minutes)")?, l("Never sleep these domains")?, l("Additional blocked domains")?],
             memory_saver: check("Enable Memory Saver", 335)?,
             sleep_minutes: e(336, 3)?,
@@ -150,13 +163,13 @@ impl Pages {
         if page.library() && self.page != page { c::set_text(self.filter, ""); }
         self.page = page;
         if page.library() { self.refresh_library(store); }
-        c::set_text(self.heading, match page {
+        c::set_text(self.heading, self.locale.t(match page {
             Page::General => "Settings / General",
             Page::Performance => "Settings / Performance & privacy",
             Page::Bookmarks => "Bookmarks",
             Page::History => "Browsing history (latest 100)",
             Page::Browser => "",
-        });
+        }));
     }
 
     pub unsafe fn fill_settings(&self, settings: &BrowserSettings, private: bool) {
@@ -165,6 +178,8 @@ impl Pages {
         c::select(self.startup, position(STARTUP, &settings.startup));
         c::select(self.new_tab, position(NEW_TABS, &settings.new_tab));
         c::set_checked(self.save_history, settings.save_history);
+        c::select(self.theme, position(THEMES, &settings.theme));
+        c::select(self.language, position(LANGUAGES, &settings.language));
         c::set_checked(self.memory_saver, settings.memory_saver);
         c::set_text(self.sleep_minutes, &settings.sleep_minutes.to_string());
         c::set_text(self.sleep_exclusions, &settings.sleep_exclusions);
@@ -186,6 +201,8 @@ impl Pages {
         settings.startup = STARTUP[c::selected(self.startup).unwrap_or(0).min(STARTUP.len()-1)].into();
         settings.new_tab = NEW_TABS[c::selected(self.new_tab).unwrap_or(0).min(NEW_TABS.len()-1)].into();
         settings.save_history = c::checked(self.save_history);
+        settings.theme = THEMES[c::selected(self.theme).unwrap_or(0).min(THEMES.len()-1)].into();
+        settings.language = LANGUAGES[c::selected(self.language).unwrap_or(0).min(LANGUAGES.len()-1)].into();
         settings.memory_saver = c::checked(self.memory_saver);
         settings.sleep_minutes = c::text(self.sleep_minutes).trim().parse::<u32>()
             .ok().filter(|n| (5..=120).contains(n)).ok_or("Sleep time must be 5–120 minutes")?;
@@ -195,6 +212,33 @@ impl Pages {
         store.save_settings(settings)?;
         self.fill_settings(&store.settings(), store.is_private());
         Ok(())
+    }
+
+    pub unsafe fn localize(&mut self, locale: Language) {
+        self.locale = locale;
+        for (hwnd, key) in [
+            (self.settings,"Settings"), (self.bookmarks,"Bookmarks"), (self.history,"History"),
+            (self.return_button,"Back to browsing"), (self.general_button,"General"), (self.performance_button,"Performance"),
+            (self.save,"Save"), (self.reset,"Discard"), (self.save_history,"Save browsing history"),
+            (self.memory_saver,"Enable Memory Saver"), (self.block_trackers,"Block ads and trackers (experimental)"),
+            (self.filter_button,"Search"), (self.open,"Open selected"), (self.remove,"Remove bookmark"),
+            (self.clear,"Clear all"), (self.home_note,"Search the web or open a favorite website."),
+            (self.home_go,"Search"), (self.appearance_label,"Appearance"), (self.language_label,"Language"),
+        ] { c::set_text(hwnd, locale.t(key)); }
+        for (hwnd,key) in self.general_labels.iter().zip(["Homepage","Search engine","On startup","New tab"]) {
+            c::set_text(*hwnd, locale.t(key));
+        }
+        for (hwnd,key) in self.performance_labels.iter().zip(["Sleep inactive tabs after (minutes)","Never sleep these domains","Additional blocked domains"]) {
+            c::set_text(*hwnd, locale.t(key));
+        }
+        c::replace_choices(self.startup, &["Restore last session","Open homepage"].map(|v| locale.t(v)));
+        c::replace_choices(self.new_tab, &["Nova Home","Homepage","Blank page"].map(|v| locale.t(v)));
+        c::replace_choices(self.theme, &["System","Light","Dark"].map(|v| locale.t(v)));
+        c::replace_choices(self.language, &["System","English","Vietnamese"].map(|v| locale.t(v)));
+        c::set_text(self.heading, locale.t(match self.page {
+            Page::General => "Settings / General", Page::Performance => "Settings / Performance & privacy",
+            Page::Bookmarks => "Bookmarks", Page::History => "Browsing history (latest 100)", Page::Browser => "",
+        }));
     }
 
     pub unsafe fn refresh_library(&mut self, store: &BrowserDataStore) {
@@ -229,7 +273,7 @@ impl Pages {
             Page::History => "Clear all browsing history from this profile?",
             _ => return Ok(()),
         };
-        if MessageBoxW(owner, c::wide(question).as_ptr(), c::wide("NovaBrowser").as_ptr(),
+        if MessageBoxW(owner, c::wide(self.locale.t(question)).as_ptr(), c::wide("NovaBrowser").as_ptr(),
             MB_YESNO | MB_ICONWARNING | 0x100) != IDYES { return Ok(()); }
         if self.page == Page::Bookmarks { store.clear_bookmarks()?; } else { store.clear_history()?; }
         self.refresh_library(store);
@@ -255,7 +299,7 @@ impl Pages {
         let internal = self.page != Page::Browser;
         // Page navigation is part of the trusted chrome, not the website.
         let mut x = px(6);
-        for (hwnd, bw) in [(self.settings, 78), (self.bookmarks, 90), (self.history, 68), (self.bookmark_current, 105)] {
+        for (hwnd, bw) in [(self.settings, 94), (self.bookmarks, 100), (self.history, 86), (self.bookmark_current, 114)] {
             place(hwnd, x, px(77), px(bw), px(27), true);
             x += px(bw+5);
         }
@@ -274,6 +318,10 @@ impl Pages {
             place(field, field_x, y, field_w, if i==0 {px(25)} else {px(160)}, general);
         }
         place(self.save_history, margin, row_y+4*row, w, px(25), general);
+        place(self.appearance_label, margin, row_y+5*row+px(3), px(230), px(23), general);
+        place(self.theme, field_x, row_y+5*row, field_w, px(160), general);
+        place(self.language_label, margin, row_y+6*row+px(3), px(230), px(23), general);
+        place(self.language, field_x, row_y+6*row, field_w, px(160), general);
         place(self.memory_saver, margin, row_y, w, px(25), performance);
         for (i, (label, field)) in self.performance_labels.iter().zip([self.sleep_minutes,self.sleep_exclusions,self.blocked_domains]).enumerate() {
             let y = row_y+row*(i as i32+1);
@@ -282,16 +330,17 @@ impl Pages {
             place(field, field_x, y, field_w, px(25), performance);
         }
         place(self.block_trackers, margin, row_y+3*row, w, px(25), performance);
-        place(self.save, margin, row_y+5*row+px(4), px(90), px(28), settings);
-        place(self.reset, margin+px(98), row_y+5*row+px(4), px(90), px(28), settings);
+        let action_y = row_y+if general {7*row} else {5*row}+px(4);
+        place(self.save, margin, action_y, px(100), px(28), settings);
+        place(self.reset, margin+px(108), action_y, px(120), px(28), settings);
         place(self.filter, margin, chrome+px(40), w-px(95), px(27), library);
         place(self.filter_button, width-margin-px(88), chrome+px(40), px(88), px(27), library);
         let list_y = chrome+px(76);
         let list_h = (height-list_y-px(48)).max(px(30));
         place(self.list, margin, list_y, w, list_h, library);
         let bottom = list_y+list_h+px(6);
-        place(self.open, margin, bottom, px(115), px(27), library);
-        place(self.remove, margin+px(122), bottom, px(135), px(27), self.page==Page::Bookmarks);
+        place(self.open, margin, bottom, px(140), px(27), library);
+        place(self.remove, margin+px(150), bottom, px(135), px(27), self.page==Page::Bookmarks);
         place(self.clear, width-margin-px(105), bottom, px(105), px(27), library);
         let home = home && !internal;
         let search_w = w.min(px(580));
