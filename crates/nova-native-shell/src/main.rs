@@ -19,6 +19,8 @@ mod storage;
 #[path = "../../nova-desktop/src/viewport.rs"]
 mod viewport;
 mod controls;
+mod icons;
+mod button_style;
 mod locale;
 mod theme;
 mod model;
