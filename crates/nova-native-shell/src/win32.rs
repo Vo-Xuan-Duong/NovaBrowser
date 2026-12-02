@@ -268,7 +268,11 @@ impl Ui {
                 // After renderer recovery the same geometry must be sent to
                 // the replacement child even if its dimensions did not change.
                 force_layout |= event == "browser-tabs";
-                replace_address |= old_id.as_deref() != self.model.active().map(|tab| tab.id.as_str());
+                let changed_tab = old_id.as_deref() != self.model.active().map(|tab| tab.id.as_str());
+                replace_address |= changed_tab;
+                if changed_tab && self.pages.page != Page::Browser {
+                    unsafe { self.pages.open_page(Page::Browser, &self.store); }
+                }
             }
         }
         if changed {
@@ -373,6 +377,10 @@ impl Ui {
             self.command(pages::HOME_GO);
             return true;
         }
+        if key == VK_RETURN as u32 && self.pages.page.library() && unsafe { GetFocus() } == self.pages.filter_input() {
+            self.command(pages::LIBRARY_FILTER);
+            return true;
+        }
         if key == 0x1B && self.pages.page != Page::Browser {
             self.open_page(Page::Browser);
             return true;
@@ -386,7 +394,7 @@ impl Ui {
             0x48 => self.command(pages::HISTORY), // H
             0x44 => self.command(pages::BOOKMARK_CURRENT), // D
             0x42 if shift => self.command(pages::BOOKMARKS), // Shift+B
-            0x52 => self.send(Command::Reload), // R
+            0x52 => self.command(RELOAD), // R
             n if n == VK_TAB as u32 => self.send(Command::ServoCycleTab(shift)),
             n @ 0x31..=0x38 => self.activate((n - 0x31) as usize),
             _ => return false,
@@ -398,8 +406,12 @@ impl Ui {
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_COMMAND => {
-            if (wparam >> 16) & 0xffff == BN_CLICKED as usize {
-                with_ui(|ui| ui.command((wparam & 0xffff) as u16));
+            let id = (wparam & 0xffff) as u16;
+            let notification = (wparam >> 16) & 0xffff;
+            if notification == BN_CLICKED as usize {
+                with_ui(|ui| ui.command(id));
+            } else if id == pages::LIBRARY_LIST && notification == 2 { // LBN_DBLCLK
+                with_ui(|ui| ui.command(pages::LIBRARY_OPEN));
             }
             0
         }
