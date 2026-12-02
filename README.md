@@ -141,3 +141,32 @@ powershell -NoProfile -File tools\verify-servo-package.ps1 -PackageDirectory "di
 ```
 
 The manifest checks accidental modification, not publisher authenticity.
+
+
+## Experimental Win32 chrome (without Tauri in the native target)
+
+```cmd
+git pull origin main
+check-nova-native.cmd
+run-nova-native.cmd
+```
+
+The `nova-native-shell` target reuses the browser runtime, navigation, session
+storage and Servo IPC modules from `nova-desktop`. It provides a Win32 window,
+tab strip, address input, Back/Forward/Reload/Home, new/close/reopen tabs, native
+keyboard shortcuts and a minimal Home placeholder. The UI event projection
+is not another browser state machine. The native target has no Tauri or
+WebView2 dependency declaration; the check script rejects those dependencies
+in the resolved build graph. The existing Tauri launcher remains available.
+
+The native preview stores normal browsing metadata in
+`%LOCALAPPDATA%\com.novabrowser.desktop\native-preview-browser-data.json`
+to avoid overwriting the compatibility shell's profile. Use only one normal
+native preview window at a time. For a temporary profile use
+`run-nova-native.cmd -- --private`.
+
+This is an experimental migration milestone, not a feature-complete native
+release. Native Settings, bookmarks/history panels, localization, custom
+chrome styling, and packaging remain future work. Windows compilation,
+Cargo.lock resolution, actual compositor/input behavior and memory use are
+not yet validated. Do not use for sensitive browsing.
