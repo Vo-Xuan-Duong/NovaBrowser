@@ -69,7 +69,7 @@ If preferred, run the two commands manually:
 
 ```cmd
 cargo build --manifest-path engines/servo-native/Cargo.toml --release
-cargo run -p nova-desktop --release --features servo-embed
+cargo run -p nova-desktop --release --no-default-features --features servo-embed
 ```
 
 **Local code checks** (Cargo + browser UI tests, no GitHub Actions):
@@ -92,8 +92,8 @@ test passes, but **neither Rust workspace nor the cross-process native child
 window has been compiled/validated here on Windows**. Servo GPU compositing,
 IME, multi-tab interactions, security and RAM still need testing. The
 feature-gated build now skips constructing Obscura/V8 page isolates per tab
-and reserves a smaller control-thread stack. Some legacy dependencies are
-still compiled; no measured RAM advantage is claimed. Do not use the prototype for
+and reserves a smaller control-thread stack. The Servo feature disables the legacy engine dependencies; the local check
+script guards the resolved normal/build graph. No measured RAM advantage is claimed. Do not use the prototype for
 sensitive accounts.
 
 See [Windows-native integration checklist](docs/SERVO_NATIVE_EMBED.md)
@@ -117,3 +117,19 @@ hardware, pages and workloads using the RAM sampler at
 `tools/servo-embed-harness/measure-memory.ps1`.
 Keep the original Obscura notices and review Servo MPL-2.0 requirements
 before distributing binaries. See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+
+## Local portable Windows x64 build (experimental)
+
+```cmd
+powershell -NoProfile -File tools\package-servo-windows.ps1
+```
+
+The script runs local checks, builds both release executables with locked
+Cargo dependencies, stages them together with available release-directory
+DLLs and notices, and writes a SHA-256 manifest under `dist/`. Launch
+`nova-desktop.exe` from the resulting folder; it locates its sibling
+`nova-servo-native.exe` without the source repository. WebView2 and required
+Visual C++ runtimes still need to be installed. This is a portable application
+folder, not an installer or a portable user profile. Test on the destination
+Windows PC before distribution. The packaging workflow is not yet run-verified.
