@@ -74,3 +74,14 @@ pub(crate) unsafe fn visible(hwnd: HWND, show: bool) {
 pub(crate) unsafe fn place(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
     MoveWindow(hwnd, x, y, width.max(1), height.max(1), 1);
 }
+
+pub(crate) unsafe fn replace_choices(hwnd: HWND, choices: &[&str]) {
+    let previous = selected(hwnd);
+    SendMessageW(hwnd, 0x014B, 0, 0); // CB_RESETCONTENT
+    for value in choices {
+        if SendMessageW(hwnd, 0x0143, 0, wide(value).as_ptr() as isize) < 0 { break; }
+    }
+    if let Some(index) = previous.filter(|index| *index < choices.len()) {
+        select(hwnd, index);
+    }
+}
