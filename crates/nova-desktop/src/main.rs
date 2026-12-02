@@ -6,6 +6,7 @@ mod font_fallback;
 #[cfg(not(feature = "servo-embed"))]
 mod input;
 mod navigation;
+mod shell_host;
 mod storage;
 mod viewport;
 #[cfg(all(feature = "servo-embed", feature = "legacy-engine"))]
@@ -34,52 +35,37 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use navigation::{blocked_google_search_query, build_search_url, normalize_address_with_search, NavigationHistory};
 use storage::{Bookmark, BrowserDataStore, BrowserSession, BrowserSettings, SessionTab, Visit, MAX_TABS};
 use viewport::Viewport;
-
-enum Command {
-    FrontendReady,
-    Navigate(String),
-    SearchWithProvider(String, String),
-    DismissSearchBlock,
-    NewTab,
-    ReopenTab,
-    CloseTab(String),
-    SleepTab(String),
-    ActivateTab(String),
-    Back,
-    Forward,
-    Reload,
-    Resize(f32, f32),
-    Click(f32, f32),
-    Scroll(f32, f32, f32, f32),
-    Type(String),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoLocation(String, String),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoTitle(String, String),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoHistory(String, bool, bool),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoError(String, String),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoPermissionDenied(String),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoSiteData(serde_json::Value),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoConsole(serde_json::Value),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoExited(String),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoFocusAddress,
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoCycleTab(bool),
-    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    ServoActivateIndex(usize),
-    Shutdown,
-}
+use shell_host::{Command, ShellHost};
 
 struct EngineState {
     commands: mpsc::Sender<Command>,
     browser_data: Arc<BrowserDataStore>,
+}
+
+// Compatibility UI adapter. The browser engine loop uses ShellHost only.
+struct TauriShell {
+    app: AppHandle,
+    commands: mpsc::Sender<Command>,
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    renderer: servo_embed::ServoBridge,
+}
+
+impl ShellHost for TauriShell {
+    fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), String> {
+        self.app.emit(event, payload).map_err(|error| error.to_string())
+    }
+
+    fn commands(&self) -> &mpsc::Sender<Command> { &self.commands }
+
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    fn renderer(&self) -> Option<&servo_embed::ServoBridge> { Some(&self.renderer) }
+
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    fn focus_address(&self) {
+        if let Some(chrome) = self.app.get_webview("main") {
+            let _ = chrome.set_focus();
+        }
+    }
 }
 
 struct BrowserTab {
@@ -183,7 +169,7 @@ struct TabInfo {
     sleeping: bool,
 }
 
-fn report(app: &AppHandle, address: Option<String>, message: String, loading: bool) {
+fn report(app: &impl ShellHost, address: Option<String>, message: String, loading: bool) {
     let show_status = message.starts_with("Navigation error:")
         || message.starts_with("Engine startup failed:")
         || message.starts_with("Invalid")
@@ -214,7 +200,7 @@ fn persist_session(browser_data: &BrowserDataStore, tabs: &[BrowserTab], active_
     }
 }
 
-fn publish_tab_list(app: &AppHandle, tabs: &[BrowserTab], active_id: &str) {
+fn publish_tab_list(app: &impl ShellHost, tabs: &[BrowserTab], active_id: &str) {
     let closable = tabs.len() > 1;
     let items: Vec<TabInfo> = tabs
         .iter()
@@ -231,13 +217,13 @@ fn publish_tab_list(app: &AppHandle, tabs: &[BrowserTab], active_id: &str) {
     let _ = app.emit("browser-tabs", items);
 }
 
-fn publish_search_blocked(app: &AppHandle, tab: &BrowserTab) {
+fn publish_search_blocked(app: &impl ShellHost, tab: &BrowserTab) {
     // Only the search query is sent to the trusted UI. A null payload clears
     // the notice; no challenge tokens, IPs or cookies are exposed.
     let _ = app.emit("browser-search-blocked", tab.blocked_search.clone());
 }
 
-fn publish_buttons(app: &AppHandle, tab: &BrowserTab) {
+fn publish_buttons(app: &impl ShellHost, tab: &BrowserTab) {
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     {
         let _ = app.emit("browser-history", HistoryUpdate {
@@ -270,18 +256,18 @@ fn document_title(page: &mut Page) -> String {
     title.as_str().unwrap_or("").trim().to_string()
 }
 
-fn publish_tab_title(app: &AppHandle, title: &str) {
+fn publish_tab_title(app: &impl ShellHost, title: &str) {
     let title = if title.is_empty() { "Untitled page" } else { title };
     let _ = app.emit("browser-title", title.to_string());
 }
 
-fn publish_frame(app: &AppHandle, png: Vec<u8>) {
+fn publish_frame(app: &impl ShellHost, png: Vec<u8>) {
     let _ = app.emit("browser-frame", BASE64.encode(png));
 }
 
 /// Frame comparisons avoid redundant updates on visually static pages.
 #[cfg(not(feature = "servo-embed"))]
-fn capture(page: &Page, viewport: Viewport, app: &AppHandle, hash: &mut Option<u64>) {
+fn capture(page: &Page, viewport: Viewport, app: &impl ShellHost, hash: &mut Option<u64>) {
     if cfg!(all(feature = "servo-embed", target_os = "windows")) {
         let _ = (page, viewport, app, hash);
         return; // Never transport PNG frames when the native Servo surface is active.
@@ -304,7 +290,7 @@ fn navigate(
     tab: &mut BrowserTab,
     runtime: &tokio::runtime::Runtime,
     viewport: Viewport,
-    app: &AppHandle,
+    app: &impl ShellHost,
     browser_data: &BrowserDataStore,
     target: &str,
     history_index: Option<usize>,
@@ -346,7 +332,7 @@ fn navigate(
     // In native mode this tab owns a real Servo WebView. Do not render its
     // document a second time with Obscura/V8 or generate PNG frame events.
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+    if let Some(bridge) = app.renderer() {
         let url = match engine_api::external_page_url(target) {
             Ok(url) => url,
             Err(error) => {
@@ -439,7 +425,7 @@ fn navigate(
 
 /// Observe same-document navigation where the engine has updated its URL.
 #[cfg(not(feature = "servo-embed"))]
-fn sync_history(tab: &mut BrowserTab, app: &AppHandle, browser_data: &BrowserDataStore) -> bool {
+fn sync_history(tab: &mut BrowserTab, app: &impl ShellHost, browser_data: &BrowserDataStore) -> bool {
     let url = tab.page.as_mut().expect("legacy page only").url_string();
     if (url.starts_with("https://") || url.starts_with("http://"))
         && tab.history.current() != Some(url.as_str())
@@ -481,7 +467,7 @@ fn sync_history(tab: &mut BrowserTab, app: &AppHandle, browser_data: &BrowserDat
     false
 }
 
-fn publish_active_tab(app: &AppHandle, tabs: &mut [BrowserTab], active_id: &str, viewport: Viewport) {
+fn publish_active_tab(app: &impl ShellHost, tabs: &mut [BrowserTab], active_id: &str, viewport: Viewport) {
     publish_tab_list(app, tabs, active_id);
     let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) else {
         return;
@@ -497,7 +483,7 @@ fn publish_active_tab(app: &AppHandle, tabs: &mut [BrowserTab], active_id: &str,
     publish_search_blocked(app, tab);
     tab.last_frame = None;
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-    if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+    if let Some(bridge) = app.renderer() {
         let _ = bridge.send(servo_embed::Control::Select { tab: tab.id.clone() });
         let _ = app.emit("browser-frame", String::new());
         return;
@@ -543,7 +529,7 @@ fn system_memory_pressure() -> bool {
 }
 
 fn engine_thread(
-    app: AppHandle,
+    app: impl ShellHost,
     browser_data: Arc<BrowserDataStore>,
     commands: mpsc::Receiver<Command>,
 ) {
@@ -622,7 +608,7 @@ fn engine_thread(
             let settings = browser_data.settings();
             let config = (settings.block_trackers, settings.blocked_domains.clone());
             if resource_config.as_ref() != Some(&config) {
-                if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                if let Some(bridge) = app.renderer() {
                     if bridge.send(servo_embed::Control::ResourceBlocking {
                         enabled: config.0, extra_domains: config.1.clone(),
                     }).is_ok() {
@@ -635,7 +621,7 @@ fn engine_thread(
                     pressure_sample = (now, system_memory_pressure());
                 }
                 let delay = Duration::from_secs(if pressure_sample.1 { 300 } else { u64::from(settings.sleep_minutes) * 60 });
-                if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                if let Some(bridge) = app.renderer() {
                     let mut changed = false;
                     for tab in &mut tabs {
                         if tab.id == active_id || tab.restore_url.is_some() ||
@@ -764,7 +750,7 @@ fn engine_thread(
                             recently_closed.remove(0);
                         }
                         #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-                        if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                        if let Some(bridge) = app.renderer() {
                             let _ = bridge.send(servo_embed::Control::Close {
                                 tab: closed_tab.id.clone(),
                             });
@@ -797,7 +783,7 @@ fn engine_thread(
                         && (tab.address.starts_with("http://")
                             || tab.address.starts_with("https://")));
                     if let Some(index) = candidate {
-                        if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                        if let Some(bridge) = app.renderer() {
                             match bridge.send(servo_embed::Control::Close { tab: id.clone() }) {
                                 Ok(()) => {
                                     let tab = &mut tabs[index];
@@ -861,17 +847,13 @@ fn engine_thread(
                     };
                     // Reuse the existing ActivateTab path (including lazy
                     // wakeup of sleeping or session-restored Servo tabs).
-                    if let Some(state) = app.try_state::<EngineState>() {
-                        let _ = state.commands.send(Command::ActivateTab(tabs[next].id.clone()));
-                    }
+                    let _ = app.commands().send(Command::ActivateTab(tabs[next].id.clone()));
                 }
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             Ok(Command::ServoActivateIndex(index)) => {
                 if let Some(tab) = tabs.get(index) {
-                    if let Some(state) = app.try_state::<EngineState>() {
-                        let _ = state.commands.send(Command::ActivateTab(tab.id.clone()));
-                    }
+                    let _ = app.commands().send(Command::ActivateTab(tab.id.clone()));
                 }
             }
             Ok(Command::Back) => {
@@ -894,7 +876,7 @@ fn engine_thread(
                     }
                 }
                 #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-                if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                if let Some(bridge) = app.renderer() {
                     let _ = bridge.send(servo_embed::Control::Back { tab: active_id.clone() });
                     continue;
                 }
@@ -922,7 +904,7 @@ fn engine_thread(
                     }
                 }
                 #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-                if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                if let Some(bridge) = app.renderer() {
                     let _ = bridge.send(servo_embed::Control::Forward { tab: active_id.clone() });
                     continue;
                 }
@@ -936,7 +918,7 @@ fn engine_thread(
             }
             Ok(Command::Reload) => {
                 #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-                if let Some(bridge) = app.try_state::<servo_embed::ServoBridge>() {
+                if let Some(bridge) = app.renderer() {
                     if tabs.iter().any(|tab| tab.id == active_id &&
                         (tab.address.starts_with("http://") || tab.address.starts_with("https://"))) {
                         if let Err(error) = bridge.send(servo_embed::Control::Reload { tab: active_id.clone() }) {
@@ -1131,9 +1113,7 @@ fn engine_thread(
             Ok(Command::ServoFocusAddress) => {
                 // Ctrl+L from the native child HWND needs to return focus to
                 // NovaBrowser's trusted WebView2 address bar.
-                if let Some(chrome) = app.get_webview("main") {
-                    let _ = chrome.set_focus();
-                }
+                app.focus_address();
                 let _ = app.emit("browser-focus-address", ());
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
@@ -1162,8 +1142,8 @@ fn engine_thread(
                     continue;
                 }
                 last_recovery = Some(std::time::Instant::now());
-                if let (Some(bridge), Some(state)) = (app.try_state::<servo_embed::ServoBridge>(), app.try_state::<EngineState>()) {
-                    match bridge.restart(&app, state.commands.clone()) {
+                if let Some(bridge) = app.renderer() {
+                    match bridge.restart(app.commands().clone()) {
                         Ok(()) => {
                             let settings = browser_data.settings();
                             resource_config = None;
@@ -1580,17 +1560,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
-            {
-                let bridge = servo_embed::start(app.handle(), sender.clone(), private_mode)
+            let renderer = {
+                let parent = app.get_webview_window("main")
+                    .ok_or_else(|| std::io::Error::other("NovaBrowser window unavailable"))?
+                    .hwnd()?.0 as isize;
+                let bridge = servo_embed::start(parent, sender.clone(), private_mode)
                     .map_err(std::io::Error::other)?;
-                app.manage(bridge);
-            }
+                app.manage(bridge.clone());
+                bridge
+            };
             app.manage(EngineState {
-                commands: sender,
+                commands: sender.clone(),
                 browser_data: browser_data.clone(),
             });
 
-            let engine_app = app.handle().clone();
+            let engine_app = TauriShell {
+                app: app.handle().clone(),
+                commands: sender,
+                #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+                renderer,
+            };
             std::thread::Builder::new()
                 .name("nova-engine".into())
                 // The old V8 renderer may require deep stacks. In native
