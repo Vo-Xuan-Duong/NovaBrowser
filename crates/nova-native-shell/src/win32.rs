@@ -28,6 +28,12 @@ const GO: u16 = 206;
 const ADDRESS: u16 = 207;
 const TIMER_ID: usize = 1;
 const CHROME_HEIGHT: f64 = 108.0;
+// Win32 edit messages and static-control styles (winuser.h). Keep the
+// basic controls independent of the common-controls binding feature.
+const EM_LIMITTEXT: u32 = 0x00C5;
+const EM_SETSEL: u32 = 0x00B1;
+const SS_LEFT: u32 = 0x0000;
+const SS_CENTER: u32 = 0x0001;
 
 type UiEvent = (String, Value);
 
@@ -326,7 +332,12 @@ impl Ui {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        WM_COMMAND => { with_ui(|ui| ui.command((wparam & 0xffff) as u16)); 0 }
+        WM_COMMAND => {
+            if (wparam >> 16) & 0xffff == BN_CLICKED as usize {
+                with_ui(|ui| ui.command((wparam & 0xffff) as u16));
+            }
+            0
+        }
         WM_SIZE => { with_ui(|ui| ui.layout(false)); 0 }
         WM_TIMER if wparam == TIMER_ID => { with_ui(Ui::drain_events); 0 }
         WM_GETMINMAXINFO => {
