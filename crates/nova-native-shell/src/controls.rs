@@ -19,7 +19,7 @@ pub(crate) unsafe fn child(parent: HWND, instance: HINSTANCE, class: &str, title
     Ok(hwnd)
 }
 pub(crate) unsafe fn button(parent: HWND, instance: HINSTANCE, title: &str, id: u16) -> Result<HWND, String> {
-    child(parent, instance, "BUTTON", title, id, WS_TABSTOP | BS_PUSHBUTTON as u32, 0)
+    child(parent, instance, "BUTTON", title, id, WS_TABSTOP | BS_OWNERDRAW as u32, 0)
 }
 pub(crate) unsafe fn label(parent: HWND, instance: HINSTANCE, title: &str) -> Result<HWND, String> {
     child(parent, instance, "STATIC", title, 0, 0, 0)
