@@ -19,7 +19,6 @@ pub const LIBRARY_OPEN: u16 = 309;
 pub const LIBRARY_REMOVE: u16 = 310;
 pub const LIBRARY_CLEAR: u16 = 311;
 pub const LIBRARY_FILTER: u16 = 312;
-pub const HOME_SEARCH: u16 = 313;
 pub const HOME_GO: u16 = 314;
 pub const HOME_GITHUB: u16 = 315;
 pub const HOME_WIKI: u16 = 316;
@@ -85,7 +84,6 @@ pub struct Pages {
 const PROVIDERS: &[&str] = &["google", "bing", "duckduckgo"];
 const STARTUP: &[&str] = &["restore", "homepage"];
 const NEW_TABS: &[&str] = &["nova", "homepage", "blank"];
-const MINUTES: &[&str] = &["5", "10", "15", "30", "45", "60", "90", "120"];
 
 fn position(values: &[&str], value: &str) -> usize {
     values.iter().position(|v| *v == value).unwrap_or(0)
@@ -127,7 +125,7 @@ impl Pages {
             save_history: check("Save browsing history", 334)?,
             performance_labels: vec![l("Sleep inactive tabs after (minutes)")?, l("Never sleep these domains")?, l("Additional blocked domains")?],
             memory_saver: check("Enable Memory Saver", 335)?,
-            sleep_minutes: combo(336, MINUTES)?,
+            sleep_minutes: e(336, 3)?,
             sleep_exclusions: e(337, 4096)?,
             block_trackers: check("Block ads and trackers (experimental)", 338)?,
             blocked_domains: e(339, 4096)?,
@@ -168,9 +166,7 @@ impl Pages {
         c::select(self.new_tab, position(NEW_TABS, &settings.new_tab));
         c::set_checked(self.save_history, settings.save_history);
         c::set_checked(self.memory_saver, settings.memory_saver);
-        c::select(self.sleep_minutes, MINUTES.iter().enumerate()
-            .min_by_key(|(_, item)| item.parse::<u32>().unwrap_or(30).abs_diff(settings.sleep_minutes))
-            .map(|(index, _)| index).unwrap_or(3));
+        c::set_text(self.sleep_minutes, &settings.sleep_minutes.to_string());
         c::set_text(self.sleep_exclusions, &settings.sleep_exclusions);
         c::set_checked(self.block_trackers, settings.block_trackers);
         c::set_text(self.blocked_domains, &settings.blocked_domains);
@@ -191,7 +187,8 @@ impl Pages {
         settings.new_tab = NEW_TABS[c::selected(self.new_tab).unwrap_or(0).min(NEW_TABS.len()-1)].into();
         settings.save_history = c::checked(self.save_history);
         settings.memory_saver = c::checked(self.memory_saver);
-        settings.sleep_minutes = MINUTES[c::selected(self.sleep_minutes).unwrap_or(3).min(MINUTES.len()-1)].parse().unwrap_or(30);
+        settings.sleep_minutes = c::text(self.sleep_minutes).trim().parse::<u32>()
+            .ok().filter(|n| (5..=120).contains(n)).ok_or("Sleep time must be 5–120 minutes")?;
         settings.sleep_exclusions = c::text(self.sleep_exclusions);
         settings.block_trackers = c::checked(self.block_trackers);
         settings.blocked_domains = c::text(self.blocked_domains);
@@ -210,7 +207,8 @@ impl Pages {
         let rows: Vec<_> = self.entries.iter().map(|entry| {
             format!("{} — {}", entry.title.chars().take(100).collect::<String>(), entry.url)
         }).collect();
-        c::set_list(self.list, &rows);
+        let inserted = c::set_list(self.list, &rows);
+        self.entries.truncate(inserted);
     }
 
     pub unsafe fn selected_url(&self) -> Option<String> {
@@ -239,6 +237,7 @@ impl Pages {
     }
 
     pub unsafe fn focus_home(&self) { SetFocus(self.home_input); }
+    pub fn filter_input(&self) -> HWND { self.filter }
     pub unsafe fn home_query(&self) -> String { c::text(self.home_input) }
 
     pub unsafe fn layout(&self, width: i32, height: i32, scale: f64, chrome: i32, home: bool) {
@@ -280,7 +279,7 @@ impl Pages {
             let y = row_y+row*(i as i32+1);
             let y = if i==2 {y+row} else {y};
             place(*label, margin, y+px(3), px(230), px(23), performance);
-            place(field, field_x, y, field_w, if i==0 {px(180)} else {px(25)}, performance);
+            place(field, field_x, y, field_w, px(25), performance);
         }
         place(self.block_trackers, margin, row_y+3*row, w, px(25), performance);
         place(self.save, margin, row_y+5*row+px(4), px(90), px(28), settings);
