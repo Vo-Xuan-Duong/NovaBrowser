@@ -13,6 +13,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, Ge
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::model::Model;
+use crate::locale::Language;
+use crate::theme::{Theme, repaint};
+use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+use windows_sys::Win32::Graphics::Gdi::HDC;
 use crate::controls::{self as c, wide, os_error};
 use crate::pages::{self, Page, Pages};
 use crate::servo_embed::{self, Control, ServoBridge};
@@ -121,6 +125,8 @@ struct Ui {
     controls: Controls,
     pages: Pages,
     store: Arc<BrowserDataStore>,
+    locale: Language,
+    theme: Theme,
     model: Model,
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<UiEvent>,
@@ -193,6 +199,24 @@ impl Ui {
         self.refresh(false);
     }
 
+    fn apply_appearance(&mut self) -> Result<(), String> {
+        let settings = self.store.settings();
+        let theme = Theme::new(&settings.theme)?;
+        self.locale = Language::resolve(&settings.language, &system_locale());
+        self.theme = theme;
+        unsafe {
+            self.pages.localize(self.locale);
+            for (hwnd, key) in [
+                (self.controls.back,"Back"), (self.controls.forward,"Forward"),
+                (self.controls.reload,"Reload"), (self.controls.home,"Home"),
+                (self.controls.go,"Go"), (self.controls.close_tab,"Close tab"),
+                (self.controls.welcome,"No live website. Enter an address or open Home."),
+            ] { c::set_text(hwnd, self.locale.t(key)); }
+            repaint(self.window);
+        }
+        Ok(())
+    }
+
     fn finish_action(&mut self, result: Result<(), String>, message: &str) {
         self.model.status = match result { Ok(()) => message.into(), Err(error) => error };
         self.refresh(false);
@@ -214,7 +238,7 @@ impl Ui {
             pages::RETURN => self.open_page(Page::Browser),
             pages::BOOKMARK_CURRENT => self.toggle_bookmark(),
             pages::SAVE_SETTINGS if self.pages.page.settings() => {
-                let result = unsafe { self.pages.save_settings(&self.store) };
+                let result = unsafe { self.pages.save_settings(&self.store) }.and_then(|_| self.apply_appearance());
                 self.finish_action(result, "Settings saved");
             }
             pages::RESET_SETTINGS if self.pages.page.settings() => {
@@ -285,7 +309,7 @@ impl Ui {
         unsafe {
             for (index, hwnd) in self.controls.tabs.iter().enumerate() {
                 if let Some(tab) = self.model.tabs.get(index) {
-                    let title: String = tab.title.chars().take(32).collect();
+                    let title: String = if tab.address.is_empty() || tab.address == "nova://home" { self.locale.t(&tab.title) } else { &tab.title }.chars().take(32).collect();
                     let marker = if tab.active { "● " } else if tab.sleeping { "◌ " } else { "" };
                     SetWindowTextW(*hwnd, wide(&format!("{marker}{title}")).as_ptr());
                     ShowWindow(*hwnd, SW_SHOWNA);
@@ -299,14 +323,14 @@ impl Ui {
             EnableWindow(self.controls.forward, self.model.can_forward as i32);
             let bookmarkable = crate::engine_api::external_page_url(&self.model.address).is_ok();
             EnableWindow(self.pages.bookmark_current, bookmarkable as i32);
-            c::set_text(self.pages.bookmark_current, if bookmarkable && self.store.is_bookmarked(&self.model.address) { "Bookmarked" } else { "Bookmark" });
+            c::set_text(self.pages.bookmark_current, self.locale.t(if bookmarkable && self.store.is_bookmarked(&self.model.address) { "Bookmarked" } else { "Bookmark" }));
             if replace_address || GetFocus() != self.controls.address {
                 SetWindowTextW(self.controls.address, wide(&self.model.address).as_ptr());
             }
-            SetWindowTextW(self.controls.status, wide(&self.model.status).as_ptr());
+            SetWindowTextW(self.controls.status, wide(self.locale.t(&self.model.status)).as_ptr());
             let title = self.model.active().map(|tab| tab.title.chars().take(100).collect::<String>())
                 .unwrap_or_else(|| "NovaBrowser".into());
-            let mode = if self.private_mode { "Private native preview" } else { "Native preview" };
+            let mode = self.locale.t(if self.private_mode { "Private native preview" } else { "Native preview" });
             SetWindowTextW(self.window, wide(&format!("{title} — NovaBrowser ({mode})")).as_ptr());
         }
     }
@@ -325,7 +349,7 @@ impl Ui {
             let margin = px(6.0);
             let gap = px(4.0);
             let tab_row = px(30.0);
-            let close_w = px(84.0);
+            let close_w = px(98.0);
             let plus_w = px(32.0);
             let count = self.model.tabs.len().max(1) as i32;
             let available = (w - margin * 2 - close_w - plus_w - gap * (count + 1)).max(1);
@@ -339,8 +363,8 @@ impl Ui {
             let y = px(42.0);
             let h = px(30.0);
             let mut x = margin;
-            for (hwnd, logical_width) in [(self.controls.back, 55.0), (self.controls.forward, 65.0),
-                (self.controls.reload, 62.0), (self.controls.home, 58.0)] {
+            for (hwnd, logical_width) in [(self.controls.back, 74.0), (self.controls.forward, 74.0),
+                (self.controls.reload, 74.0), (self.controls.home, 82.0)] {
                 let bw = px(logical_width);
                 MoveWindow(hwnd, x, y, bw, h, 1);
                 x += bw + gap;
@@ -405,6 +429,31 @@ impl Ui {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+            let mut brush = 0;
+            with_ui(|ui| {
+                brush = ui.theme.control_color(wparam as HDC,
+                    matches!(message, WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX));
+            });
+            if brush != 0 { brush } else { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_ERASEBKGND => {
+            let mut painted = false;
+            with_ui(|ui| {
+                let mut rect = RECT::default();
+                if GetClientRect(hwnd, &mut rect) != 0 {
+                    ui.theme.erase(wparam as HDC, &rect);
+                    painted = true;
+                }
+            });
+            if painted { 1 } else { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_SYSCOLORCHANGE => {
+            with_ui(|ui| {
+                if ui.store.settings().theme == "system" { let _ = ui.apply_appearance(); }
+            });
+            0
+        }
         WM_COMMAND => {
             let id = (wparam & 0xffff) as u16;
             let notification = (wparam >> 16) & 0xffff;
@@ -422,7 +471,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
                 let info = &mut *(lparam as *mut MINMAXINFO);
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 info.ptMinTrackSize.x = (740 * dpi / 96) as i32;
-                info.ptMinTrackSize.y = (540 * dpi / 96) as i32;
+                info.ptMinTrackSize.y = (580 * dpi / 96) as i32;
             }
             0
         }
@@ -444,6 +493,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
     }
 }
 
+fn system_locale() -> String {
+    let mut buffer = [0u16; 85];
+    let count = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    if count <= 1 { return "en".into(); }
+    String::from_utf16_lossy(&buffer[..((count-1) as usize).min(buffer.len())])
+}
+
 fn profile(private_mode: bool) -> Result<BrowserDataStore, String> {
     if private_mode { return Ok(BrowserDataStore::private()); }
     let appdata = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?;
@@ -460,6 +516,9 @@ pub(crate) fn show_error(message: &str) {
 pub(crate) fn run() -> Result<(), String> {
     let private_mode = std::env::args().any(|arg| arg == "--private");
     let browser_data = Arc::new(profile(private_mode)?);
+    let settings = browser_data.settings();
+    let theme = Theme::new(&settings.theme)?;
+    let locale = Language::resolve(&settings.language, &system_locale());
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(std::ptr::null());
@@ -500,7 +559,7 @@ pub(crate) fn run() -> Result<(), String> {
             Err(error) => { DestroyWindow(window); return Err(error.to_string()); }
         };
         UI.with(|slot| *slot.borrow_mut() = Some(Ui {
-            window, controls, pages, store, model: Model::default(), commands: commands.clone(),
+            window, controls, pages, store, locale, theme, model: Model::default(), commands: commands.clone(),
             events: event_receiver, renderer: renderer.clone(), last_layout: None, private_mode,
         }));
         let timer = SetTimer(window, TIMER_ID, 25, None);
@@ -513,7 +572,7 @@ pub(crate) fn run() -> Result<(), String> {
             return Err(error);
         }
         ShowWindow(window, SW_SHOW);
-        with_ui(|ui| { ui.refresh(true); ui.layout(true); ui.focus_address(); });
+        with_ui(|ui| { let _ = ui.apply_appearance(); ui.refresh(true); ui.layout(true); ui.focus_address(); });
         let _ = commands.send(Command::FrontendReady);
         let mut message = MSG::default();
         let result = loop {
