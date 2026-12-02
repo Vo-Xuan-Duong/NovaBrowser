@@ -7,6 +7,7 @@ use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command as ProcessCommand, Stdio};
+use std::os::windows::process::CommandExt;
 use std::sync::{mpsc, Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -101,12 +102,29 @@ impl ServoBridge {
     }
 }
 
-fn binary_path() -> PathBuf {
-    if let Some(path) = env::var_os("NOVA_SERVO_SIDECAR_BIN") {
-        return PathBuf::from(path);
+// Explicit developer override wins. A packaged browser finds its own
+// sibling sidecar, without depending on the build machine's source tree.
+fn resolve_binary_path(
+    override_path: Option<PathBuf>,
+    executable: Option<&std::path::Path>,
+    dev_path: PathBuf,
+) -> PathBuf {
+    if let Some(path) = override_path { return path; }
+    if let Some(directory) = executable.and_then(std::path::Path::parent) {
+        let sibling = directory.join("nova-servo-native.exe");
+        if sibling.is_file() { return sibling; }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../engines/servo-native/target/release/nova-servo-native.exe")
+    dev_path
+}
+
+fn binary_path() -> PathBuf {
+    let executable = env::current_exe().ok();
+    resolve_binary_path(
+        env::var_os("NOVA_SERVO_SIDECAR_BIN").map(PathBuf::from),
+        executable.as_deref(),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../engines/servo-native/target/release/nova-servo-native.exe"),
+    )
 }
 
 fn dispatch_event(msg: &Value, browser: &mpsc::Sender<Command>) -> Result<bool, String> {
@@ -175,7 +193,10 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>, private_mode: bool
     let mut launch = ProcessCommand::new(&binary);
     launch.arg("--parent-hwnd").arg(parent.to_string());
     if private_mode { launch.arg("--private"); }
+    // CREATE_NO_WINDOW: the render-only child must not open a console
+    // window; its stdout protocol and inherited stderr remain available.
     let mut child = launch
+        .creation_flags(0x08000000)
         .stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(Stdio::inherit()).spawn()
         .map_err(|e| format!("Cannot start Servo renderer: {e}"))?;
@@ -234,6 +255,24 @@ pub fn start(app: &AppHandle, browser: mpsc::Sender<Command>, private_mode: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn renderer_resolution_prefers_explicit_override_then_packaged_sibling() {
+        let directory = std::env::temp_dir().join(format!(
+            "nova-sidecar-path-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let desktop = directory.join("nova-desktop.exe");
+        let sibling = directory.join("nova-servo-native.exe");
+        let fallback = directory.join("dev").join("nova-servo-native.exe");
+        assert_eq!(resolve_binary_path(None, Some(&desktop), fallback.clone()), fallback);
+        std::fs::write(&sibling, b"test").unwrap();
+        assert_eq!(resolve_binary_path(None, Some(&desktop), fallback.clone()), sibling);
+        let explicit = directory.join("custom.exe");
+        assert_eq!(resolve_binary_path(Some(explicit.clone()), Some(&desktop), fallback), explicit);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn dispatches_permission_denial_with_valid_tab_only() {
         let (tx, rx) = mpsc::channel();
