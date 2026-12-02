@@ -4,6 +4,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODT_BUTTON, ODS_DISABLED, ODS_SELECTED, ODS_FOCUS};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use crate::{controls, icons::{self, Icon}, theme::Palette};
 
@@ -37,7 +38,7 @@ pub unsafe fn update_hover(parent: HWND) {
     let next = if GetCursorPos(&mut point) != 0 {
         let candidate = WindowFromPoint(point);
         if !candidate.is_null() && GetParent(candidate) == parent &&
-            GetWindowLongPtrW(candidate, GWL_STYLE) as u32 & 0xf == BS_OWNERDRAW as u32 {
+            GetWindowLongW(candidate, GWL_STYLE) as u32 & 0xf == BS_OWNERDRAW as u32 {
             candidate
         } else { null_mut() }
     } else { null_mut() };
@@ -78,6 +79,14 @@ fn visual_state(disabled: bool, pressed: bool, active: bool, hover: bool) -> Sta
     else if hover { State::Hover } else { State::Normal }
 }
 
+fn mix(a: u32, b: u32, percent: u32) -> u32 {
+    [0,8,16].into_iter().fold(0, |color, shift| {
+        let first = (a >> shift) & 255;
+        let second = (b >> shift) & 255;
+        color | (((first * (100-percent) + second * percent) / 100) << shift)
+    })
+}
+
 pub unsafe fn draw(item: &DRAWITEMSTRUCT) -> bool {
     if item.CtlType != ODT_BUTTON || item.hwndItem.is_null() { return false; }
     let Some(palette) = PALETTE.with(Cell::get) else { return false; };
@@ -93,10 +102,12 @@ pub unsafe fn draw(item: &DRAWITEMSTRUCT) -> bool {
     let px = |n: f64| (n * scale).round() as i32;
     let rect = item.rcItem;
     let background = match state {
-        State::Hover | State::Pressed | State::Active => palette.pressed,
+        State::Hover => mix(palette.surface, palette.accent, 12),
+        State::Pressed => mix(palette.surface, palette.accent, 30),
+        State::Active => palette.pressed,
         _ => palette.surface,
     };
-    let border = if focused || state == State::Active { palette.accent } else { palette.border };
+    let border = if focused || state == State::Active || state == State::Pressed { palette.accent } else { palette.border };
     let text_color = if state == State::Disabled { palette.disabled } else { palette.text };
     let outer = CreateSolidBrush(palette.background);
     let brush = CreateSolidBrush(background);
@@ -143,6 +154,7 @@ mod tests {
     use super::*;
     #[test]
     fn disabled_and_pressed_take_precedence() {
+        assert_eq!(mix(0, 0xffffff, 50), 0x7f7f7f);
         assert_eq!(visual_state(true,true,true,true), State::Disabled);
         assert_eq!(visual_state(false,true,true,true), State::Pressed);
         assert_eq!(visual_state(false,false,true,true), State::Active);
