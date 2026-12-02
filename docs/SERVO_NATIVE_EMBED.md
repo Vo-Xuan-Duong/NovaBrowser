@@ -55,10 +55,10 @@ Equivalent manual release commands:
 
 ```cmd
 cargo build --manifest-path engines/servo-native/Cargo.toml --release
-cargo run -p nova-desktop --release --features servo-embed
+cargo run -p nova-desktop --release --no-default-features --features servo-embed
 ```
 
-`cargo run -p nova-desktop --features servo-embed` by itself expects the
+`cargo run -p nova-desktop --no-default-features --features servo-embed` by itself expects the
 Servo helper to have already been built. If it cannot find the executable,
 the app reports the expected path. If using a nonstandard Cargo target
 directory, set `NOVA_SERVO_SIDECAR_BIN` accordingly.
@@ -143,8 +143,8 @@ Recent browser integration changes:
 
 Current limitations: cross-process Win32 parent-child composition has not
 been verified; IME, GPU rendering and site compatibility remain unproven.
-The feature-gated build still compiles some legacy Obscura dependencies,
-so it is **not yet a Servo-only executable**. No production-readiness or
+The legacy rendering dependencies are optional and disabled in the Servo
+build. WebView2 remains the trusted chrome renderer. No production-readiness or
 measured memory savings are claimed.
 
 Never run GitHub Actions; compile and test locally.
@@ -171,3 +171,10 @@ Manual regression checks:
 - Check that the regular browser-data.json does not change when using a private window alone.
 - Crash the private renderer; verify recovery remains private and history is still disabled.
 - Start with an old sidecar that does not acknowledge private mode; verify the private window fails to start rather than falling back to regular browsing.
+
+
+## Portable release validation
+
+Run `powershell -NoProfile -File tools\\package-servo-windows.ps1` from the repository root. The output directory must not exist; the script stages a fresh build and writes file hashes. To use a custom folder, pass `-OutputDirectory D:\\NovaBuild`. The default workflow runs both Rust test suites and the existing local contract checks. `-SkipChecks` explicitly bypasses the preflight checks, but never the release compilation.
+
+Before distributing, copy the whole output folder to a different Windows PC with the required runtimes, launch `nova-desktop.exe` without Cargo or the source tree, confirm Servo loads, and open a private window. Verify DLL dependencies, GPU rendering, IME, website compatibility and memory use. This is not a signed installer or a guarantee that all runtime DLLs have been collected.
