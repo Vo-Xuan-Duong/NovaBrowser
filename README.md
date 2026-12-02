@@ -154,7 +154,8 @@ run-nova-native.cmd
 The `nova-native-shell` target reuses the browser runtime, navigation, session
 storage and Servo IPC modules from `nova-desktop`. It provides a Win32 window,
 tab strip, address input, Back/Forward/Reload/Home, new/close/reopen tabs, native
-keyboard shortcuts and a minimal Home placeholder. The UI event projection
+keyboard shortcuts, Home search, Settings (General and Performance/privacy),
+bookmark management and browsing history. The UI event projection
 is not another browser state machine. The native target has no Tauri or
 WebView2 dependency declaration; the check script rejects those dependencies
 in the resolved build graph. The existing Tauri launcher remains available.
@@ -166,7 +167,24 @@ native preview window at a time. For a temporary profile use
 `run-nova-native.cmd -- --private`.
 
 This is an experimental migration milestone, not a feature-complete native
-release. Native Settings, bookmarks/history panels, localization, custom
-chrome styling, and packaging remain future work. Windows compilation,
+release. Native Settings and library pages are implemented using shared controls.
+Full localization, modern custom chrome styling, site data and developer
+console panels, and native packaging remain future work. Windows compilation,
 Cargo.lock resolution, actual compositor/input behavior and memory use are
 not yet validated. Do not use for sensitive browsing.
+
+### Native preview internal pages
+
+- Home: search through the configured provider or open GitHub/Wikipedia.
+- Settings: General and Performance/privacy pages; save or discard changes.
+  Homepage, default search provider, startup, new-tab behavior, history,
+  memory saver, discard timeout, exclusions and resource blocking are persisted
+  using the shared Rust store. Private profiles keep history/session disabled.
+- Bookmarks: toggle the current website, filter, open, remove or clear bookmarks.
+- History: search/filter the latest 100 visits, open a visit, or clear history.
+- Internal pages hide the external Servo surface; Escape returns to browsing.
+  Ctrl+D, Ctrl+H and Ctrl+Shift+B work with focus in the native chrome.
+
+The controls use Windows system styling and currently have English labels.
+The source contract tests do not validate actual HWND composition, keyboard
+focus, dropdown positioning, profile writes or renderer behavior on Windows.
