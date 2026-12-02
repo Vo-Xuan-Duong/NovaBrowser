@@ -66,3 +66,34 @@ Do not introduce a second website engine to draw the shell. A native shell
 must reuse the existing browser state and IPC contract rather than duplicate
 profile and session management. Measure the complete process tree before and
 after migration. The portable build workflow does not remove WebView2.
+
+
+### Shared runtime extraction
+
+The compatibility Tauri frontend now drives the same browser runtime through
+a shell-independent host interface:
+
+| Module | Responsibility |
+| --- | --- |
+| `src/shell_host.rs` | Commands, UI event sink, renderer access, focus requests, physical viewport layout |
+| `src/browser_runtime.rs` | Tab lifecycle, navigation, session restore, memory saver, recovery and browser event publication |
+| `src/servo_embed.rs` | Native HWND-based sidecar startup, IPC and process recovery; no Tauri API |
+| `src/main.rs` | Current Tauri adapter, invoke handlers, window layout and application startup |
+
+All paths above are relative to `crates/nova-desktop/`. The current
+`TauriShell` implementation is used by the real browser runtime; this
+is not a second unused state machine. New UI code should implement
+`ShellHost`, consume browser events on its UI thread, and submit the same
+`Command` values. It must provide a live HWND to the Servo adapter and
+reuse profile storage rather than introduce a new profile format.
+
+The next implementation milestone is a Windows-native chrome adapter
+with tab strip, address bar, keyboard shortcuts, internal pages and
+settings. Keep Tauri as the compatibility baseline until those features
+and local Windows builds are verified. The current executable still
+links Tauri/WebView2, and this refactor alone does not establish lower RAM.
+
+Run `check-nova-servo.cmd` for source contracts and Rust tests. New Rust
+tests cover the shell event payload with a mock host, DPI scaling,
+hidden/minimized surfaces and invalid geometry. These Rust tests have
+not yet been executed on Windows.
