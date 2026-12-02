@@ -17331,35 +17331,33 @@ mod tests {
         rt.set_viewport(200.0, 100.0);
         rt.run_page_init();
 
-        let result = rt
-            .evaluate_for_cdp(
-                r#"
-                new Promise(resolve => {
-                    const records = [];
-                    const target = document.getElementById("target");
-                    const observer = new IntersectionObserver(entries => {
-                        for (const entry of entries) {
-                            records.push([
-                                entry.isIntersecting,
-                                Math.round(entry.intersectionRatio * 100) / 100,
-                                Math.round(entry.boundingClientRect.top),
-                                Math.round(entry.intersectionRect.height),
-                            ]);
-                        }
-                    }, { threshold: [0, 0.5, 1] });
-                    observer.observe(target);
-                    setTimeout(() => window.scrollTo(0, 100), 25);
-                    setTimeout(() => window.scrollTo(0, 260), 50);
-                    setTimeout(() => resolve(records), 80);
-                })
-                "#,
-                true,
-                true,
-            )
-            .await
-            .unwrap();
+        rt.execute_script(
+            "intersection-observer-threshold-crossings",
+            r#"
+                globalThis.__intersectionRecords = [];
+                const target = document.getElementById("target");
+                globalThis.__intersectionObserver = new IntersectionObserver(entries => {
+                    for (const entry of entries) {
+                        __intersectionRecords.push([
+                            entry.isIntersecting,
+                            Math.round(entry.intersectionRatio * 100) / 100,
+                            Math.round(entry.boundingClientRect.top),
+                            Math.round(entry.intersectionRect.height),
+                        ]);
+                    }
+                }, { threshold: [0, 0.5, 1] });
+                __intersectionObserver.observe(target);
+            "#,
+        )
+        .unwrap();
+        rt.run_event_loop_bounded(40).await.unwrap();
+        rt.evaluate("window.scrollTo(0, 100)").unwrap();
+        rt.run_event_loop_bounded(40).await.unwrap();
+        rt.evaluate("window.scrollTo(0, 260)").unwrap();
+        rt.run_event_loop_bounded(40).await.unwrap();
+        let result = rt.evaluate("__intersectionRecords").unwrap();
         assert_eq!(
-            result.value.unwrap(),
+            result,
             serde_json::json!([[false, 0, 150, 0], [true, 0.5, 50, 50], [false, 0, -110, 0],])
         );
     }

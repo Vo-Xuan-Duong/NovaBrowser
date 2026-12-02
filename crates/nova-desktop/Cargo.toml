@@ -23,7 +23,7 @@ serde_json = { workspace = true }
 url = { workspace = true }
 serde = { workspace = true }
 base64 = { workspace = true }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["unstable"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
