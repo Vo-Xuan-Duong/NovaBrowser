@@ -168,7 +168,8 @@ native preview window at a time. For a temporary profile use
 
 This is an experimental migration milestone, not a feature-complete native
 release. Native Settings and library pages are implemented using shared controls.
-Full localization, modern custom chrome styling, site data and developer
+Native chrome has English/Vietnamese labels and shared light/dark/system
+color tokens. Complete custom control styling, site data and developer
 console panels, and native packaging remain future work. Windows compilation,
 Cargo.lock resolution, actual compositor/input behavior and memory use are
 not yet validated. Do not use for sensitive browsing.
@@ -185,6 +186,12 @@ not yet validated. Do not use for sensitive browsing.
 - Internal pages hide the external Servo surface; Escape returns to browsing.
   Ctrl+D, Ctrl+H and Ctrl+Shift+B work with focus in the native chrome.
 
-The controls use Windows system styling and currently have English labels.
+The controls use Windows system styling with localized EN/VI labels and
+shared color tokens for the window background, labels and edit/list controls.
+Settings > General allows selecting appearance and language. System language
+uses the Windows user locale; system appearance uses Win32 system colors,
+not the Windows app dark-mode preference. Some standard controls (buttons,
+checkboxes, combo dropdowns, title bar) may retain Windows system styling.
+Website colors and arbitrary engine messages are not translated or recolored.
 The source contract tests do not validate actual HWND composition, keyboard
 focus, dropdown positioning, profile writes or renderer behavior on Windows.
