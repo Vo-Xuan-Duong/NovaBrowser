@@ -12,6 +12,7 @@ members = [
     "crates/obscura-cli",
     "crates/obscura",
     "crates/nova-desktop",
+    "crates/nova-native-shell",
 ]
 exclude = ["vendor/taffy", "vendor/cosmic-text", "vendor/wreq-util", "tools/servo-embed-harness", "engines/servo-native"]
 
