@@ -12,7 +12,10 @@ const workspace = load("Cargo.toml");
 const engine = load("engines/servo-native/Cargo.toml");
 const adapter = load("crates/nova-desktop/src/servo_embed.rs");
 const renderer = load("engines/servo-native/src/main.rs");
-const browser = load("crates/nova-desktop/src/main.rs");
+const entry = load("crates/nova-desktop/src/main.rs");
+const runtime = load("crates/nova-desktop/src/browser_runtime.rs");
+const shell = load("crates/nova-desktop/src/shell_host.rs");
+const browser = [entry, runtime, shell].join("\n");
 const storage = load("crates/nova-desktop/src/storage.rs");
 const launcher = load("run-nova-servo.cmd");
 
@@ -158,7 +161,7 @@ assert.match(storage, /fn record_visit\([^\n]*\n\s*if self\.is_private\(\) \{ re
 assert.match(storage, /fn save_session\([^\n]*\n\s*if self\.is_private\(\) \{ return Ok\(\(\)\); \}/);
 assert.match(browser, /if private_mode \{\s*BrowserDataStore::private\(\)/);
 assert.match(browser, /std::process::Command::new\(executable\)\.arg\("--private"\)\.spawn\(\)/);
-assert.match(adapter, /start\(app, browser, self\.private_mode\)/);
+assert.match(adapter, /start\(self\.parent, browser, self\.private_mode\)/);
 assert.match(adapter, /if private_mode \{ launch\.arg\("--private"\); \}/);
 assert.match(adapter, /Servo renderer did not confirm private mode/);
 assert.match(renderer, /temporary_storage: true,\s*config_dir: None/);
@@ -205,4 +208,17 @@ assert.match(pack, /Move-Item -LiteralPath \$stage -Destination \$destination/);
 assert.match(verifyPack, /'nova-desktop.exe', 'nova-servo-native.exe'/);
 assert.match(verifyPack, /Integrity check failed/);
 assert.match(check, /cargo test -p nova-desktop --no-default-features --features servo-embed/);
+// The compatibility shell and future native shell share the actual runtime.
+assert.match(entry, /mod browser_runtime;/);
+assert.match(entry, /impl ShellHost for TauriShell/);
+assert.match(entry, /servo_embed::start\(parent, sender\.clone\(\), private_mode\)/);
+assert.match(entry, /shell_host::SurfaceLayout::from_css_boundary\(/);
+assert.match(runtime, /app: impl ShellHost/);
+assert.match(runtime, /bridge\.restart\(app\.commands\(\)\.clone\(\)\)/);
+assert.match(runtime, /app\.renderer\(\)/);
+assert.doesNotMatch(runtime, /\b(?:AppHandle|tauri::|get_webview|try_state)\b/);
+assert.doesNotMatch(adapter, /\b(?:AppHandle|tauri::|get_webview)\b/);
+assert.match(shell, /pub\(crate\) trait ShellHost/);
+assert.match(shell, /visible && width > 0 && top < height/);
+assert.match(runtime, /impl ShellHost for MockShell/);
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");
