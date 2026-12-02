@@ -133,3 +133,11 @@ DLLs and notices, and writes a SHA-256 manifest under `dist/`. Launch
 Visual C++ runtimes still need to be installed. This is a portable application
 folder, not an installer or a portable user profile. Test on the destination
 Windows PC before distribution. The packaging workflow is not yet run-verified.
+
+To verify the files in a freshly packaged folder before launching it:
+
+```cmd
+powershell -NoProfile -File tools\verify-servo-package.ps1 -PackageDirectory "dist\NovaBrowser-servo-YYYYMMDD-HHMMSS"
+```
+
+The manifest checks accidental modification, not publisher authenticity.
