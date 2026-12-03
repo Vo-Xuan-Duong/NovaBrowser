@@ -197,14 +197,39 @@ struct BrowserData {
 pub struct BrowserDataStore {
     path: Option<PathBuf>,
     data: Mutex<BrowserData>,
+    // Hold an OS-level lock on a separate file for the lifetime of the profile.
+    _profile_lock: Option<fs::File>,
 }
 
 impl BrowserDataStore {
-    pub fn load(path: PathBuf) -> Self {
-        let mut data: BrowserData = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+    /// Refuse concurrent writers and invalid existing profiles. Never replace
+    /// a corrupt or unreadable profile with an empty one implicitly.
+    pub fn load_exclusive(path: PathBuf) -> Result<Self, String> {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(&lock_path).map_err(|e| format!("Cannot open profile lock: {e}"))?;
+        lock.try_lock().map_err(|e| format!("Profile is in use or cannot be locked: {e}"))?;
+        let data = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<BrowserData>(&bytes)
+                .map_err(|e| format!("Cannot read profile JSON; original file preserved: {e}"))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BrowserData::default(),
+            Err(e) => return Err(format!("Cannot read profile: {e}")),
+        };
+        Ok(Self::from_data(path, data, Some(lock)))
+    }
+
+    // Test helper for existing serialization and failure-injection tests.
+    #[cfg(test)]
+    fn load(path: PathBuf) -> Self {
+        let data = fs::read(&path).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        Self::from_data(path, data, None)
+    }
+
+    fn from_data(path: PathBuf, mut data: BrowserData, profile_lock: Option<fs::File>) -> Self {
         // Migrate the demo homepage shipped in early previews, but preserve
         // manually selected homepages and real browsing sessions.
         let demo_homepage = data.settings.homepage == "https://example.com/";
@@ -227,6 +252,7 @@ impl BrowserDataStore {
         Self {
             path: Some(path),
             data: Mutex::new(data),
+            _profile_lock: profile_lock,
         }
     }
 
@@ -235,7 +261,7 @@ impl BrowserDataStore {
         let mut data = BrowserData::default();
         data.settings.save_history = false;
         data.settings.startup = "homepage".into();
-        Self { path: None, data: Mutex::new(data) }
+        Self { path: None, data: Mutex::new(data), _profile_lock: None }
     }
 
     pub fn is_private(&self) -> bool { self.path.is_none() }
@@ -256,6 +282,7 @@ impl BrowserDataStore {
 
     pub fn toggle_bookmark(&self, title: String, url: String) -> Result<bool, String> {
         let mut data = self.lock();
+        let previous = data.bookmarks.clone();
         let is_bookmarked = if let Some(index) = data.bookmarks.iter().position(|item| item.url == url) {
             data.bookmarks.remove(index);
             false
@@ -263,7 +290,10 @@ impl BrowserDataStore {
             data.bookmarks.push(Bookmark { title, url });
             true
         };
-        self.save(&data)?;
+        if let Err(error) = self.save(&data) {
+            data.bookmarks = previous;
+            return Err(error);
+        }
         Ok(is_bookmarked)
     }
 
@@ -279,8 +309,13 @@ impl BrowserDataStore {
 
     pub fn remove_bookmark(&self, url: &str) -> Result<(), String> {
         let mut data = self.lock();
+        let previous = data.bookmarks.clone();
         data.bookmarks.retain(|bookmark| bookmark.url != url);
-        self.save(&data)
+        if let Err(error) = self.save(&data) {
+            data.bookmarks = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn bookmarks(&self) -> Vec<Bookmark> {
@@ -304,8 +339,12 @@ impl BrowserDataStore {
     pub fn save_session(&self, session: BrowserSession) -> Result<(), String> {
         if self.is_private() { return Ok(()); }
         let mut data = self.lock();
-        data.session = session.sanitized();
-        self.save(&data)
+        let previous = std::mem::replace(&mut data.session, session.sanitized());
+        if let Err(error) = self.save(&data) {
+            data.session = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn save_settings(&self, mut settings: BrowserSettings) -> Result<(), String> {
@@ -324,8 +363,12 @@ impl BrowserDataStore {
 
     pub fn clear_history(&self) -> Result<(), String> {
         let mut data = self.lock();
-        data.visits.clear();
-        self.save(&data)
+        let previous = std::mem::take(&mut data.visits);
+        if let Err(error) = self.save(&data) {
+            data.visits = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Replace a provisional page title after the native engine reports the
@@ -334,10 +377,12 @@ impl BrowserDataStore {
         let title = title.trim();
         if title.is_empty() || title.len() > 4096 { return Ok(()); }
         let mut data = self.lock();
-        if let Some(visit) = data.visits.iter_mut().rev().find(|visit| visit.url == url) {
-            if visit.title != title {
-                visit.title = title.to_owned();
-                return self.save(&data);
+        if let Some(index) = data.visits.iter().rposition(|visit| visit.url == url) {
+            if data.visits[index].title == title { return Ok(()); }
+            let previous = std::mem::replace(&mut data.visits[index].title, title.to_owned());
+            if let Err(error) = self.save(&data) {
+                data.visits[index].title = previous;
+                return Err(error);
             }
         }
         Ok(())
@@ -346,6 +391,7 @@ impl BrowserDataStore {
     pub fn record_visit(&self, title: String, url: String) -> Result<(), String> {
         if self.is_private() { return Ok(()); }
         let mut data = self.lock();
+        let previous = data.visits.clone();
         let visited_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
@@ -360,7 +406,11 @@ impl BrowserDataStore {
                 data.visits.drain(0..excess);
             }
         }
-        self.save(&data)
+        if let Err(error) = self.save(&data) {
+            data.visits = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -376,6 +426,37 @@ mod tests {
         ));
         fs::create_dir(&directory).unwrap();
         directory
+    }
+
+    #[test]
+    fn exclusive_profile_rejects_second_writer_and_preserves_corrupt_json() {
+        let directory = profile_test_dir("exclusive");
+        let path = directory.join("profile.json");
+        let first = BrowserDataStore::load_exclusive(path.clone()).unwrap();
+        assert!(BrowserDataStore::load_exclusive(path.clone()).is_err());
+        drop(first);
+        let second = BrowserDataStore::load_exclusive(path.clone()).unwrap();
+        drop(second);
+        fs::write(&path, b"{incomplete").unwrap();
+        assert!(BrowserDataStore::load_exclusive(path.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{incomplete");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_profile_mutations_roll_back_in_memory() {
+        let directory = profile_test_dir("rollback");
+        let store = BrowserDataStore::load(directory.clone());
+        assert!(store.toggle_bookmark("Example".into(), "https://example.org/".into()).is_err());
+        assert!(store.bookmarks().is_empty());
+        assert!(store.record_visit("Example".into(), "https://example.org/".into()).is_err());
+        assert!(store.history().is_empty());
+        assert!(store.save_session(BrowserSession {
+            tabs: vec![SessionTab { title: "Example".into(), url: "https://example.org/".into() }],
+            active_index: 0,
+        }).is_err());
+        assert!(store.session().tabs.is_empty());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
