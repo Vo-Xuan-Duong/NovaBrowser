@@ -304,6 +304,9 @@ impl Ui {
         if changed {
             self.refresh(replace_address);
             self.layout(force_layout);
+        } else if self.last_layout.is_none() && self.renderer.is_running() {
+            // A busy command queue must not permanently lose a layout update.
+            self.layout(false);
         }
     }
 
