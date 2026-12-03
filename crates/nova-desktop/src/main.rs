@@ -413,7 +413,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 BrowserDataStore::private()
             } else {
                 let data_path = app.path().app_local_data_dir()?.join("browser-data.json");
-                BrowserDataStore::load(data_path)
+                BrowserDataStore::load_exclusive(data_path).map_err(std::io::Error::other)?
             });
             if private_mode {
                 if let Some(window) = app.get_webview_window("main") {
