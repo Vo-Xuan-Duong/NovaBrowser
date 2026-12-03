@@ -34,7 +34,7 @@ assert.doesNotMatch(renderer, /use servo_embedder_traits::/,
   "Do not import using the Cargo package's hyphenated name");
 
 assert.doesNotMatch(engine, /^\s*(obscura-browser|deno_core|v8)\s*=/m);
-assert.match(adapter, /strip_prefix\("NOVA\\t"\)/);
+assert.match(adapter, /strip_prefix\(b"NOVA\\t"\)/);
 assert.match(renderer, /writeln!\(stdout,\s*"NOVA\\t\{event\}"\)/);
 assert.match(adapter, /NOVA_SERVO_SIDECAR_BIN/);
 assert.match(adapter, /stdin\(Stdio::piped\(\)\)/);
@@ -155,7 +155,7 @@ assert.doesNotMatch(renderer, /cookies_for_url\(/,
   "Do not export cookie values to browser chrome");
 // Private windows use a separate browser and renderer process, never the normal profile.
 assert.match(storage, /pub fn private\(\) -> Self/);
-assert.match(storage, /Self \{ path: None, data: Arc::new\(Mutex::new\(data\)\), restores_session: false \}/);
+assert.match(storage, /pub fn private\(\) -> Self \{[\s\S]*?Self \{ path: None,[^\n]*restores_session: false, _profile_lock: None \}/);
 assert.match(storage, /fn save\(&self, data: &BrowserData\)[\s\S]*?let Some\(path\) = self\.path\.as_ref\(\) else \{ return Ok\(\(\)\) \}/);
 assert.match(storage, /fn record_visit\([^\n]*\n\s*if self\.is_private\(\) \{ return Ok\(\(\)\); \}/);
 assert.match(storage, /fn save_session\([^\n]*\n\s*if !self\.restores_session \{ return Ok\(\(\)\); \}/);
@@ -221,4 +221,28 @@ assert.doesNotMatch(adapter, /\b(?:AppHandle|tauri::|get_webview)\b/);
 assert.match(shell, /pub\(crate\) trait ShellHost/);
 assert.match(shell, /visible && width > 0 && top < height/);
 assert.match(runtime, /impl ShellHost for MockShell/);
+// Stability: command writes must not block UI, and both sides must bound frames.
+const framing = load("crates/nova-desktop/src/ipc_line.rs");
+assert.match(adapter, /const COMMAND_QUEUE_CAPACITY: usize = 64;/);
+assert.match(adapter, /sync_channel::<Vec<u8>>\(COMMAND_QUEUE_CAPACITY\)/);
+assert.match(adapter, /process\.commands\.try_send\(bytes\)/);
+assert.match(adapter, /name\("nova-servo-writer"\.into\(\)\)/);
+assert.match(adapter, /writer_alive\.swap\(false, Ordering::AcqRel\)/);
+assert.match(adapter, /previous\.terminate\(\);\s*let replacement = start/);
+assert.match(adapter, /read_frame\(&mut reader, MAX_PAYLOAD \+ 5\)/);
+assert.match(renderer, /read_frame\(&mut reader, MAX_PAYLOAD\)/);
+assert.doesNotMatch(adapter, /\.lines\(\)/);
+assert.doesNotMatch(renderer, /\.lines\(\)/);
+assert.match(framing, /pub const MAX_PAYLOAD: usize = 65_536;/);
+assert.match(framing, /reader\.fill_buf\(\)/);
+assert.match(framing, /limit\.saturating_sub\(data.len\(\)\)/);
+assert.match(framing, /Frame::Truncated/);
+assert.match(storage, /lock\.try_lock\(\)/);
+assert.match(storage, /Cannot read profile JSON; original file preserved/);
+assert.match(entry, /BrowserDataStore::load_exclusive\(data_path\)/);
+assert.match(storage, /write_profile_atomically\(path, &bytes\)/);
+assert.match(storage, /data\.bookmarks = previous/);
+assert.match(storage, /data\.visits = previous/);
+assert.match(storage, /data\.session = previous/);
+assert.match(ui, /if \(lastNativeLayout === state\) lastNativeLayout = ""/);
 console.log("NovaBrowser Servo/Obscura Cargo isolation and IPC contract checks passed");

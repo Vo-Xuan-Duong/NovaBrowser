@@ -304,6 +304,9 @@ impl Ui {
         if changed {
             self.refresh(replace_address);
             self.layout(force_layout);
+        } else if self.last_layout.is_none() && self.renderer.is_running() {
+            // A busy command queue must not permanently lose a layout update.
+            self.layout(false);
         }
     }
 
@@ -589,7 +592,7 @@ fn profile(private_mode: bool) -> Result<BrowserDataStore, String> {
     // Do not race writes from the current Tauri shell during migration.
     let path = PathBuf::from(appdata).join("com.novabrowser.desktop")
         .join("native-preview-browser-data.json");
-    Ok(BrowserDataStore::load(path))
+    BrowserDataStore::load_exclusive(path)
 }
 
 pub(crate) fn show_error(message: &str) {

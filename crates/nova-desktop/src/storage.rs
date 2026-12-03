@@ -1,5 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,6 +13,47 @@ use crate::navigation::normalize_address_with_search;
 const MAX_HISTORY_ENTRIES: usize = 500;
 pub const MAX_TABS: usize = 8;
 const MAX_SESSION_URL_LENGTH: usize = 4096;
+
+// Stage writes next to the profile so the rename stays on the same volume.
+fn write_profile_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    // A killed process can leave a staging file behind. Never truncate or
+    // reuse one, even if the operating system has recycled its process ID.
+    let (temp_path, mut file) = loop {
+        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".nova-profile-{}-{id}.tmp", std::process::id()));
+        match options.open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+
+    let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    // Never delete the old profile to make the rename succeed. A failed
+    // replacement must leave it intact.
+    let result = staged.and_then(|()| fs::rename(&temp_path, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,6 +199,8 @@ pub struct BrowserDataStore {
     path: Option<PathBuf>,
     data: Arc<Mutex<BrowserData>>,
     restores_session: bool,
+    // All normal windows keep the same OS lock alive until the last closes.
+    _profile_lock: Option<Arc<fs::File>>,
 }
 
 impl BrowserDataStore {
@@ -179,11 +224,34 @@ impl BrowserDataStore {
         Ok(())
     }
 
-    pub fn load(path: PathBuf) -> Self {
-        let mut data: BrowserData = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+    /// Refuse concurrent writers and invalid existing profiles. Never replace
+    /// a corrupt or unreadable profile with an empty one implicitly.
+    pub fn load_exclusive(path: PathBuf) -> Result<Self, String> {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(&lock_path).map_err(|e| format!("Cannot open profile lock: {e}"))?;
+        lock.try_lock().map_err(|e| format!("Profile is in use or cannot be locked: {e}"))?;
+        let data = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<BrowserData>(&bytes)
+                .map_err(|e| format!("Cannot read profile JSON; original file preserved: {e}"))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BrowserData::default(),
+            Err(e) => return Err(format!("Cannot read profile: {e}")),
+        };
+        Ok(Self::from_data(path, data, Some(lock)))
+    }
+
+    // Test helper for existing serialization and failure-injection tests.
+    #[cfg(test)]
+    fn load(path: PathBuf) -> Self {
+        let data = fs::read(&path).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        Self::from_data(path, data, None)
+    }
+
+    fn from_data(path: PathBuf, mut data: BrowserData, profile_lock: Option<fs::File>) -> Self {
         // Migrate the demo homepage shipped in early previews, but preserve
         // manually selected homepages and real browsing sessions.
         let demo_homepage = data.settings.homepage == "https://example.com/";
@@ -207,6 +275,7 @@ impl BrowserDataStore {
             path: Some(path),
             data: Arc::new(Mutex::new(data)),
             restores_session: true,
+            _profile_lock: profile_lock.map(Arc::new),
         }
     }
 
@@ -215,11 +284,16 @@ impl BrowserDataStore {
         let mut data = BrowserData::default();
         data.settings.save_history = false;
         data.settings.startup = "homepage".into();
-        Self { path: None, data: Arc::new(Mutex::new(data)), restores_session: false }
+        Self { path: None, data: Arc::new(Mutex::new(data)), restores_session: false, _profile_lock: None }
     }
 
     pub fn secondary_window(&self) -> Self {
-        Self { path: self.path.clone(), data: self.data.clone(), restores_session: false }
+        Self {
+            path: self.path.clone(),
+            data: self.data.clone(),
+            restores_session: false,
+            _profile_lock: self._profile_lock.clone(),
+        }
     }
 
     pub fn is_private(&self) -> bool { self.path.is_none() }
@@ -230,14 +304,8 @@ impl BrowserDataStore {
 
     fn save(&self, data: &BrowserData) -> Result<(), String> {
         let Some(path) = self.path.as_ref() else { return Ok(()) };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
         let bytes = serde_json::to_vec_pretty(data).map_err(|error| error.to_string())?;
-        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-        let result = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
-        if result.is_err() { let _ = fs::remove_file(&temporary); }
-        result.map_err(|error| error.to_string())
+        write_profile_atomically(path, &bytes).map_err(|error| error.to_string())
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -246,6 +314,7 @@ impl BrowserDataStore {
 
     pub fn toggle_bookmark(&self, title: String, url: String) -> Result<bool, String> {
         let mut data = self.lock();
+        let previous = data.bookmarks.clone();
         let is_bookmarked = if let Some(index) = data.bookmarks.iter().position(|item| item.url == url) {
             data.bookmarks.remove(index);
             false
@@ -253,7 +322,10 @@ impl BrowserDataStore {
             data.bookmarks.push(Bookmark { title, url });
             true
         };
-        self.save(&data)?;
+        if let Err(error) = self.save(&data) {
+            data.bookmarks = previous;
+            return Err(error);
+        }
         Ok(is_bookmarked)
     }
 
@@ -269,8 +341,13 @@ impl BrowserDataStore {
 
     pub fn remove_bookmark(&self, url: &str) -> Result<(), String> {
         let mut data = self.lock();
+        let previous = data.bookmarks.clone();
         data.bookmarks.retain(|bookmark| bookmark.url != url);
-        self.save(&data)
+        if let Err(error) = self.save(&data) {
+            data.bookmarks = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn bookmarks(&self) -> Vec<Bookmark> {
@@ -295,8 +372,12 @@ impl BrowserDataStore {
     pub fn save_session(&self, session: BrowserSession) -> Result<(), String> {
         if !self.restores_session { return Ok(()); }
         let mut data = self.lock();
-        data.session = session.sanitized();
-        self.save(&data)
+        let previous = std::mem::replace(&mut data.session, session.sanitized());
+        if let Err(error) = self.save(&data) {
+            data.session = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn save_settings(&self, mut settings: BrowserSettings) -> Result<(), String> {
@@ -315,8 +396,12 @@ impl BrowserDataStore {
 
     pub fn clear_history(&self) -> Result<(), String> {
         let mut data = self.lock();
-        data.visits.clear();
-        self.save(&data)
+        let previous = std::mem::take(&mut data.visits);
+        if let Err(error) = self.save(&data) {
+            data.visits = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Replace a provisional page title after the native engine reports the
@@ -325,10 +410,12 @@ impl BrowserDataStore {
         let title = title.trim();
         if title.is_empty() || title.len() > 4096 { return Ok(()); }
         let mut data = self.lock();
-        if let Some(visit) = data.visits.iter_mut().rev().find(|visit| visit.url == url) {
-            if visit.title != title {
-                visit.title = title.to_owned();
-                return self.save(&data);
+        if let Some(index) = data.visits.iter().rposition(|visit| visit.url == url) {
+            if data.visits[index].title == title { return Ok(()); }
+            let previous = std::mem::replace(&mut data.visits[index].title, title.to_owned());
+            if let Err(error) = self.save(&data) {
+                data.visits[index].title = previous;
+                return Err(error);
             }
         }
         Ok(())
@@ -337,6 +424,7 @@ impl BrowserDataStore {
     pub fn record_visit(&self, title: String, url: String) -> Result<(), String> {
         if self.is_private() { return Ok(()); }
         let mut data = self.lock();
+        let previous = data.visits.clone();
         let visited_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
@@ -351,7 +439,11 @@ impl BrowserDataStore {
                 data.visits.drain(0..excess);
             }
         }
-        self.save(&data)
+        if let Err(error) = self.save(&data) {
+            data.visits = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -359,11 +451,85 @@ impl BrowserDataStore {
 mod tests {
     use super::*;
 
-    #[test]
-    fn secondary_window_shares_shortcuts_but_not_restored_tabs() {
+    fn profile_test_dir(scenario: &str) -> PathBuf {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("nova-window-{}-{stamp}.json", std::process::id()));
-        let primary = BrowserDataStore::load(path.clone());
+        let directory = std::env::temp_dir().join(format!(
+            "nova-profile-{scenario}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn exclusive_profile_rejects_second_writer_and_preserves_corrupt_json() {
+        let directory = profile_test_dir("exclusive");
+        let path = directory.join("profile.json");
+        let first = BrowserDataStore::load_exclusive(path.clone()).unwrap();
+        assert!(BrowserDataStore::load_exclusive(path.clone()).is_err());
+        drop(first);
+        let second = BrowserDataStore::load_exclusive(path.clone()).unwrap();
+        drop(second);
+        fs::write(&path, b"{incomplete").unwrap();
+        assert!(BrowserDataStore::load_exclusive(path.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{incomplete");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_profile_mutations_roll_back_in_memory() {
+        let directory = profile_test_dir("rollback");
+        let store = BrowserDataStore::load(directory.clone());
+        assert!(store.toggle_bookmark("Example".into(), "https://example.org/".into()).is_err());
+        assert!(store.bookmarks().is_empty());
+        assert!(store.record_visit("Example".into(), "https://example.org/".into()).is_err());
+        assert!(store.history().is_empty());
+        assert!(store.save_session(BrowserSession {
+            tabs: vec![SessionTab { title: "Example".into(), url: "https://example.org/".into() }],
+            active_index: 0,
+        }).is_err());
+        assert!(store.session().tabs.is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn saves_replace_the_profile_and_ignore_unpublished_staging_files() {
+        let directory = profile_test_dir("replace");
+        let path = directory.join("profile.json");
+        let orphan = directory.join(".nova-profile-orphan.tmp");
+        let store = BrowserDataStore::load(path.clone());
+        let changed = BrowserSettings { theme: "dark".into(), ..BrowserSettings::default() };
+        store.save_settings(changed.clone()).unwrap();
+        fs::write(&orphan, b"{incomplete").unwrap();
+
+        store.toggle_bookmark("Rust".into(), "https://www.rust-lang.org/".into()).unwrap();
+
+        let loaded = BrowserDataStore::load(path);
+        assert_eq!(loaded.settings(), changed);
+        assert!(loaded.is_bookmarked("https://www.rust-lang.org/"));
+        assert_eq!(fs::read(&orphan).unwrap(), b"{incomplete");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_keeps_destination_and_removes_its_staging_file() {
+        let directory = profile_test_dir("failed-replace");
+        let path = directory.join("profile.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), b"unchanged").unwrap();
+
+        assert!(write_profile_atomically(&path, b"{}").is_err());
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"unchanged");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn secondary_window_retains_profile_lock_and_keeps_session_separate() {
+        let directory = profile_test_dir("secondary-window");
+        let path = directory.join("profile.json");
+        let primary = BrowserDataStore::load_exclusive(path.clone()).unwrap();
         let secondary = primary.secondary_window();
         let private = BrowserDataStore::private();
         let shortcut = Bookmark { title: "Example".into(), url: "https://example.org/".into() };
@@ -374,10 +540,14 @@ mod tests {
         primary.save_session(saved.clone()).unwrap();
         secondary.save_session(BrowserSession::default()).unwrap();
         assert!(secondary.session().tabs.is_empty());
-        let reloaded = BrowserDataStore::load(path.clone());
+        drop(primary);
+        assert!(BrowserDataStore::load_exclusive(path.clone()).is_err());
+        drop(secondary);
+        let reloaded = BrowserDataStore::load_exclusive(path).unwrap();
         assert_eq!(reloaded.session(), saved);
         assert_eq!(reloaded.home_shortcuts()[0].url, "https://example.org/");
-        fs::remove_file(path).unwrap();
+        drop(reloaded);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

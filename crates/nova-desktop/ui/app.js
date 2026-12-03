@@ -75,7 +75,12 @@
       const state = [top, visible].join("|");
       if (!force && lastNativeLayout === state) return;
       lastNativeLayout = state;
-      void call("browser_surface_layout", { top, visible });
+      void call("browser_surface_layout", { top, visible }, error => {
+        if (lastNativeLayout === state) lastNativeLayout = "";
+        if (String(error).includes("Servo command queue is full")) {
+          setTimeout(() => scheduleNativeLayout(), 100);
+        }
+      });
     });
   }
   let libraryMode = "bookmarks";
@@ -428,10 +433,11 @@
     statusBubble.classList.add("is-visible");
   }
 
-  async function call(command, args) {
+  async function call(command, args, onError) {
     try {
       return await invoke(command, args);
     } catch (error) {
+      if (onError) onError(error);
       showError(error);
       return undefined;
     }

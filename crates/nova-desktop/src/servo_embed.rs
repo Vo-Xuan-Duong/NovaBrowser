@@ -4,9 +4,12 @@
 //! It creates a native child HWND; NovaBrowser remains the only application.
 
 use std::env;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
+#[path = "ipc_line.rs"]
+mod ipc_line;
+use ipc_line::{read_frame, Frame, MAX_PAYLOAD};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command as ProcessCommand, Stdio};
+use std::process::{Child, Command as ProcessCommand, Stdio};
 use std::os::windows::process::CommandExt;
 use std::sync::{mpsc, Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,13 +36,15 @@ pub enum Control {
     Shutdown,
 }
 
+const COMMAND_QUEUE_CAPACITY: usize = 64;
+
 struct Process {
-    stdin: Mutex<ChildStdin>,
+    commands: mpsc::SyncSender<Vec<u8>>,
     child: Mutex<Child>,
     alive: Arc<AtomicBool>,
 }
-impl Drop for Process {
-    fn drop(&mut self) {
+impl Process {
+    fn terminate(&self) {
         self.alive.store(false, Ordering::Release);
         // Never leave an orphan with a window parented to NovaBrowser's HWND.
         if let Ok(mut child) = self.child.lock() {
@@ -47,6 +52,9 @@ impl Drop for Process {
             let _ = child.wait();
         }
     }
+}
+impl Drop for Process {
+    fn drop(&mut self) { self.terminate(); }
 }
 
 #[derive(Clone)]
@@ -61,6 +69,10 @@ impl ServoBridge {
     }
 
     pub fn restart(&self, browser: mpsc::Sender<Command>) -> Result<(), String> {
+        // Stop the old renderer before creating a new one. Do not hold the
+        // shared process-slot mutex while waiting on the child.
+        let previous = self.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
+        previous.terminate();
         let replacement = start(self.parent, browser, self.private_mode)?;
         let next = replacement.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
         *self.process.lock().map_err(|_| "Servo process lock poisoned")? = next;
@@ -91,18 +103,17 @@ impl ServoBridge {
                 json!({"op":"console","request_id":request_id,"tab":tab,"action":action}),
             Control::Shutdown => json!({"op":"shutdown"}),
         };
-        let mut stdin = process.stdin.lock()
-            .map_err(|_| "Servo command pipe was poisoned".to_string())?;
         let mut bytes = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
-        if bytes.len() > 65536 {
+        if bytes.len() > MAX_PAYLOAD {
             return Err("Servo command exceeds protocol size limit".into());
         }
         bytes.push(b'\n');
-        stdin.write_all(&bytes).and_then(|_| stdin.flush())
-            .map_err(|e| {
-                process.alive.store(false, Ordering::Release);
-                format!("Servo command pipe unavailable: {e}")
-            })
+        // Success means queued, not acknowledged by the renderer. Never
+        // block the UI or browser runtime on a full OS pipe.
+        process.commands.try_send(bytes).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => "Servo command queue is full; retry".to_owned(),
+            mpsc::TrySendError::Disconnected(_) => "Servo command writer stopped".to_owned(),
+        })
     }
 }
 
@@ -209,26 +220,42 @@ pub fn start(parent: isize, browser: mpsc::Sender<Command>, private_mode: bool) 
         .stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(Stdio::inherit()).spawn()
         .map_err(|e| format!("Cannot start Servo renderer: {e}"))?;
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
         return Err("Missing Servo IPC pipe".into());
     };
     let alive = Arc::new(AtomicBool::new(true));
+    let (command_tx, command_rx) = mpsc::sync_channel::<Vec<u8>>(COMMAND_QUEUE_CAPACITY);
     let process = Arc::new(Process {
-        stdin: Mutex::new(stdin), child: Mutex::new(child), alive: alive.clone()
+        commands: command_tx, child: Mutex::new(child), alive: alive.clone()
     });
+    let writer_alive = alive.clone();
+    let writer_browser = browser.clone();
+    std::thread::Builder::new().name("nova-servo-writer".into())
+        .spawn(move || {
+            while let Ok(bytes) = command_rx.recv() {
+                if !writer_alive.load(Ordering::Acquire) { break; }
+                if let Err(error) = stdin.write_all(&bytes).and_then(|_| stdin.flush()) {
+                    if writer_alive.swap(false, Ordering::AcqRel) {
+                        let _ = writer_browser.send(Command::ServoExited(format!("Servo command pipe unavailable: {error}")));
+                    }
+                    break;
+                }
+            }
+        }).map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("nova-servo-events".into())
         .spawn(move || {
             let mut startup = Some(tx);
             let mut fatal = None;
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                let Some(payload) = line.strip_prefix("NOVA\t") else { continue };
-                if payload.len() > 65536 { continue; }
-                let Ok(event) = serde_json::from_str::<Value>(payload) else { continue };
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(frame)) = read_frame(&mut reader, MAX_PAYLOAD + 5) {
+                if !alive.load(Ordering::Acquire) { break; }
+                let Frame::Data(line) = frame else { continue };
+                let Some(payload) = line.strip_prefix(b"NOVA\t") else { continue };
+                let Ok(event) = serde_json::from_slice::<Value>(payload) else { continue };
                 // Fail closed if a stale sidecar ignores the private launch flag.
                 if private_mode && event.get("event").and_then(Value::as_str) == Some("ready") &&
                     event.get("private_mode").and_then(Value::as_bool) != Some(true) {
@@ -244,11 +271,11 @@ pub fn start(parent: isize, browser: mpsc::Sender<Command>, private_mode: bool) 
                     }
                 }
             }
-            alive.store(false, Ordering::Release);
+            let was_alive = alive.swap(false, Ordering::AcqRel);
             let reason = fatal.unwrap_or_else(|| "renderer process closed its event pipe".into());
             if let Some(tx) = startup.take() {
                 let _ = tx.send(Err(format!("Servo renderer quit during startup: {reason}")));
-            } else {
+            } else if was_alive {
                 // Surface unexpected sidecar termination in the existing
                 // NovaBrowser status UI. Never silently strand a loading tab.
                 let _ = browser.send(Command::ServoExited(reason));
