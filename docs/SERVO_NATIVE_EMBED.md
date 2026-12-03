@@ -178,3 +178,40 @@ Manual regression checks:
 Run `powershell -NoProfile -File tools\\package-servo-windows.ps1` from the repository root. The output directory must not exist; the script stages a fresh build and writes file hashes. To use a custom folder, pass `-OutputDirectory D:\\NovaBuild`. The default workflow runs both Rust test suites and the existing local contract checks. `-SkipChecks` explicitly bypasses the preflight checks, but never the release compilation.
 
 Before distributing, copy the whole output folder to a different Windows PC with the required runtimes, launch `nova-desktop.exe` without Cargo or the source tree, confirm Servo loads, and open a private window. Verify DLL dependencies, GPU rendering, IME, website compatibility and memory use. This is not a signed installer or a guarantee that all runtime DLLs have been collected.
+
+
+## Stability hardening: IPC and profile persistence
+
+Both processes share the bounded newline reader in
+`crates/nova-desktop/src/ipc_line.rs`. Command JSON is limited to 65,536
+bytes and event JSON to 65,536 bytes plus the five-byte NOVA tag. Oversized
+frames are drained without buffering their entire contents; truncated EOF
+frames are rejected.
+
+The desktop bridge uses a 64-command bounded queue and a dedicated pipe
+writer. Submitting a command is nonblocking with respect to pipe writes.
+A full queue returns an explicit error. Both shell adapters retry rejected
+layout updates; a write failure signals renderer exit once and recovery
+terminates the previous renderer before starting another. A successful
+submission means queued, not acknowledged or executed. The event queue,
+startup handshake (up to 30 seconds), and stalled-renderer watchdog still
+require additional hardening.
+
+Normal profiles use an OS-exclusive file lock held for the lifetime of
+the store (Rust 1.89 or newer; Servo requires 1.94). A second process using
+the same metadata path is refused, and unreadable or invalid JSON is not
+silently reset. The lock file remains on disk after exit; the OS releases
+the lock when the handle closes, including after process termination.
+Existing atomic staging/sync/rename is retained. Failed bookmark, history,
+session and settings saves restore their previous in-memory values.
+Private profiles have no lock or persistent metadata. This lock protects
+NovaBrowser metadata only, not every internal Servo storage directory.
+No persistent history backup is added, so clearing history does not
+introduce another retained copy.
+
+New Rust tests cover oversized/truncated IPC frames, lock contention,
+corrupt-profile preservation and failed-save rollback. Run on Windows:
+`check-nova-native.cmd`, `check-nova-servo.cmd`, then
+`run-nova-native.cmd`. These changes are source-reviewed, not verified by
+a Windows compilation or runtime test. Verify simultaneous normal launches,
+kill/restart behavior and queue saturation before relying on the preview.
