@@ -29,6 +29,17 @@ cargo run -p nova-desktop --release
 This launches the full NovaBrowser interface from
 `crates/nova-desktop/ui/`, including its existing features and user profile.
 
+Use the three-dot menu to open Settings, History, Bookmarks, Downloads, and
+browser windows. Settings opens in its own tab. On Home, choose a search
+provider next to the search box or add shortcuts to sites you use. New profiles
+use DuckDuckGo HTML. Existing profiles keep their selected provider.
+
+`Ctrl+F` finds text in the active page. `Ctrl++`, `Ctrl+-`, and `Ctrl+0`
+change or reset its zoom. Use `Ctrl+J` to save a public HTTP(S) file by URL
+to the system Downloads folder. The download list lasts for the window
+session. `Ctrl+N` opens a separate window in the default build. It shares the
+normal profile, while the main window's tabs are the session restored on startup.
+
 ## Optional: Servo rendering inside NovaBrowser
 
 Servo's SpiderMonkey and the legacy Obscura V8 dependencies require

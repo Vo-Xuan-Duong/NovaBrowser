@@ -8,8 +8,8 @@
   const i18n = window.NovaI18n;
   if (!i18n) throw new Error("Browser translations failed to load");
   i18n.setLanguage("system");
-  const { listen } = window.__TAURI__.event;
-  const appWindow = window.__TAURI__.window.getCurrentWindow();
+  const appWindow = window.__TAURI__.webviewWindow.getCurrentWebviewWindow();
+  const listen = (event, handler) => appWindow.listen(event, handler);
   const pageArea = document.getElementById("page-area");
   const pageFrame = document.getElementById("page-frame");
   const blockedPanel = document.getElementById("search-blocked");
@@ -40,7 +40,16 @@
   const libraryTitle = document.getElementById("library-title");
   const libraryTitleIcon = document.getElementById("library-title-icon");
   const historyFooter = document.getElementById("history-footer");
-  const settingsTrigger = document.getElementById("show-settings");
+  const menu = document.getElementById("browser-menu");
+  const menuButton = document.getElementById("browser-menu-button");
+  const downloadsDialog = document.getElementById("downloads-dialog");
+  const findBar = document.getElementById("find-bar");
+  const findInput = document.getElementById("find-query");
+  const findCount = document.getElementById("find-count");
+  let findRequest = 0;
+  let findIndex = 0;
+  let findTimer;
+  let currentZoom = 100;
   const privateWindowButton = document.getElementById("new-private-window");
   privateWindowButton.addEventListener("click", () => void call("browser_open_private"));
 
@@ -59,6 +68,7 @@
       const rect = pageArea.getBoundingClientRect();
       const visible = !pageArea.hidden && !settingsView.isOpen()
         && libraryPanel.hidden && blockedPanel.hidden
+        && menu.hidden && !downloadsDialog.open
         && /^https?:\/\//i.test(currentTabAddress);
       // The Rust command converts CSS pixels to physical parent-client pixels.
       const top = Math.max(0, Math.round(rect.top * 100) / 100);
@@ -76,6 +86,8 @@
   let currentPreferences = { homepage: "nova://home", showHomeButton: true, showBookmarksBar: false };
   let bookmarksRefreshSeq = 0;
   let blockedSearchQuery = null;
+  let settingsSection = "general";
+  let lastWebsite = null;
 
   function updateSearchBlock(query) {
     // Backend sends a query string or null; never render query HTML.
@@ -89,6 +101,7 @@
       pageFrame.removeAttribute("src");
       pageFrame.style.visibility = "hidden";
     }
+    scheduleNativeLayout();
   }
 
   async function searchAfterBlock(provider) {
@@ -163,7 +176,6 @@
         name.textContent = bookmark.title || bookmark.url;
         link.append(name);
         link.addEventListener("click", () => {
-          if (settingsView.isOpen()) closeSettings();
           void call("browser_navigate", { address: bookmark.url });
         });
         bookmarksBar.append(link);
@@ -176,12 +188,14 @@
 
   const homeView = window.NovaHome.create({
     invoke, i18n,
+    onSearch(query, provider) {
+      closeLibrary();
+      void call("browser_search_with_provider", { query, provider });
+    },
     onNavigate(target) {
       closeLibrary();
       void call("browser_navigate", { address: target });
     },
-    onBookmarks() { void renderLibrary("bookmarks"); },
-    onHistory() { void renderLibrary("history"); },
     onCustomize() { void openSettings("appearance"); },
     onError: showError,
   });
@@ -189,13 +203,17 @@
   // Keep the internal Home and Settings panels separate from the Obscura
   // screenshot viewport. A virtual tab never paints a previous site's frame.
   function syncDocumentView() {
-    if (settingsView.isOpen()) {
+    if (currentTabAddress === "nova://settings") {
       homeView.hide();
       pageArea.hidden = true;
       bookmarkButton.disabled = true;
       scheduleNativeLayout();
+      if (!settingsView.isOpen()) {
+        void settingsView.open(settingsSection, () => currentTabAddress === "nova://settings").catch(showError);
+      }
       return;
     }
+    settingsView.close();
     const isHome = currentTabAddress === "nova://home";
     if (isHome) homeView.show();
     else homeView.hide();
@@ -212,19 +230,23 @@
   }
 
   const settingsView = window.NovaSettings.create({
-    invoke,
-    getConsoleTab: () => /^https?:\/\//i.test(currentTabAddress) ? { id: activeTabId, address: currentTabAddress } : null,
+    invoke, listen,
+    getConsoleTab: () => lastTabs.find(tab => tab.id === lastWebsite?.id) ? lastWebsite : null,
+    onRequestClose() {
+      if (activeTabId && lastTabs.length > 1) void call("browser_close_tab", { tabId: activeTabId });
+      else void call("browser_navigate", { address: "nova://home" });
+    },
     onOpen() {
       clearPermissionNotice();
       closeLibrary();
       homeView.hide();
       pageArea.hidden = true;
       bookmarkButton.disabled = true;
-      settingsTrigger.classList.add("is-active");
       refreshActiveTabChrome();
       scheduleNativeLayout();
     },
     onRoute(section) {
+      settingsSection = section;
       address.value = section === "general" ? "nova://settings" : `nova://settings/${section}`;
     },
     onSaved(settings) {
@@ -233,8 +255,6 @@
       void refreshBookmarkState();
     },
     onClose() {
-      settingsTrigger.classList.remove("is-active");
-      syncDocumentView();
       address.value = currentTabAddress;
       refreshActiveTabChrome();
       if (!homeView.isOpen()) pageArea.focus();
@@ -292,7 +312,6 @@
     if (nativeServo) {
       if (tab.sleeping) {
         addAction("Wake tab", "globe", () => {
-          closeSettings();
           void call("browser_activate_tab", { tabId: tab.id });
         });
       } else {
@@ -304,12 +323,10 @@
       }
     }
     addAction("New tab", "plus", () => {
-      closeSettings();
       void call("browser_new_tab");
     });
     if (tab.closable) {
       addAction("Close tab", "x", () => {
-        if (tab.active) closeSettings();
         void call("browser_close_tab", { tabId: tab.id });
       });
     }
@@ -356,7 +373,6 @@
       });
       item.addEventListener("click", (event) => {
         if (!event.target.closest(".tab-close")) {
-          closeSettings();
           void call("browser_activate_tab", { tabId: tab.id });
         }
       });
@@ -365,7 +381,7 @@
       mark.className = "brand-mark";
       mark.setAttribute("aria-hidden", "true");
       mark.append(icons.create(tab.sleeping ? "moon" :
-        tab.active && settingsView.isOpen() ? "settings-2" : "globe"));
+        tab.address === "nova://settings" ? "settings-2" : "globe"));
       const title = document.createElement("span");
       title.className = "tab-title";
       title.textContent = tab.active && settingsView.isOpen()
@@ -393,13 +409,17 @@
 
       if (tab.active) {
         if (activeTabId !== tab.id) clearPermissionNotice();
+        if (activeTabId !== tab.id || currentTabAddress !== (tab.address || "")) closeFind();
         activeTabId = tab.id;
+        currentZoom = tab.zoom ?? 100;
         currentTitle = tab.title || "New tab";
         currentTabAddress = tab.address || "";
+        if (/^https?:\/\//i.test(currentTabAddress)) lastWebsite = { id: tab.id, address: currentTabAddress };
         if (!settingsView.isOpen() && document.activeElement !== address) address.value = currentTabAddress;
         item.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     }
+    document.getElementById("zoom-label").textContent = `${currentZoom}%`;
     syncDocumentView();
   }
 
@@ -420,13 +440,12 @@
   document.getElementById("address-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const target = address.value.trim();
-    const internal = /^nova:\/\/settings(?:\/(general|appearance|language|search|tabs|privacy|about))?\/?$/i.exec(target);
+    const internal = /^nova:\/\/settings(?:\/(general|appearance|language|search|tabs|performance|privacy|developer|about))?\/?$/i.exec(target);
     if (internal) {
       void openSettings((internal[1] || "general").toLowerCase());
       address.blur();
       return;
     }
-    if (settingsView.isOpen()) closeSettings();
     address.value = target;
     void call("browser_navigate", { address: target });
     address.blur();
@@ -434,18 +453,15 @@
   });
 
   document.getElementById("back").addEventListener("click", () => {
-    if (settingsView.isOpen()) closeSettings();
-    else void call("browser_back");
+    void call("browser_back");
   });
   document.getElementById("forward").addEventListener("click", () => {
-    if (settingsView.isOpen()) closeSettings();
-    else void call("browser_forward");
+    void call("browser_forward");
   });
   document.getElementById("reload").addEventListener("click", () => {
     if (!settingsView.isOpen()) void call("browser_reload");
   });
   homeAction.addEventListener("click", () => {
-    if (settingsView.isOpen()) closeSettings();
     void call("browser_navigate", { address: currentPreferences.homepage });
   });
 
@@ -490,7 +506,6 @@
   }
 
   async function renderLibrary(mode) {
-    if (settingsView.isOpen()) closeSettings();
     libraryMode = mode;
     const isHistory = mode === "history";
     libraryTitle.textContent = i18n.t(isHistory ? "Browsing history" : "Bookmarks");
@@ -553,12 +568,10 @@
   }
 
   document.getElementById("show-bookmarks").addEventListener("click", () => {
-    closeSettings();
     if (libraryMode === "bookmarks" && !libraryPanel.hidden) closeLibrary();
     else void renderLibrary("bookmarks");
   });
   document.getElementById("show-history").addEventListener("click", () => {
-    closeSettings();
     if (libraryMode === "history" && !libraryPanel.hidden) closeLibrary();
     else void renderLibrary("history");
   });
@@ -571,27 +584,79 @@
   });
 
   function openSettings(section = "general") {
-    return settingsView.open(section).catch(showError);
+    settingsSection = section;
+    if (currentTabAddress === "nova://settings") {
+      return settingsView.open(section, () => currentTabAddress === "nova://settings").catch(showError);
+    }
+    return call("browser_new_tab_at", { address: "nova://settings" });
   }
 
-  function closeSettings() {
-    settingsView.close();
+  function setMenuOpen(open, restoreFocus = false) {
+    menu.hidden = !open;
+    menuButton.setAttribute("aria-expanded", String(open));
+    if (open) {
+      closeLibrary();
+      for (const action of ["find", "zoom-in", "zoom-out", "zoom-reset"]) {
+        menu.querySelector(`[data-menu="${action}"]`).disabled = !hasLivePage();
+      }
+      menu.querySelector("button:not(:disabled)").focus();
+    } else if (restoreFocus) menuButton.focus();
+    scheduleNativeLayout();
   }
 
-  settingsTrigger.addEventListener("click", () => {
-    if (settingsView.isOpen()) closeSettings();
-    else void openSettings();
+  const menuActions = {
+    "new-tab": () => call("browser_new_tab"),
+    "new-window": () => call("browser_open_window"),
+    reopen: () => call("browser_reopen_tab"),
+    private: () => call("browser_open_private"),
+    history: () => renderLibrary("history"),
+    downloads: openDownloads,
+    bookmarks: () => renderLibrary("bookmarks"),
+    privacy: () => openSettings("privacy"),
+    find: openFind,
+    "zoom-in": () => zoomBy(25),
+    "zoom-out": () => zoomBy(-25),
+    "zoom-reset": () => setZoom(100),
+    settings: () => openSettings(),
+    exit: () => appWindow.close(),
+  };
+  menuButton.addEventListener("click", () => setMenuOpen(menu.hidden, true));
+  menu.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-menu]");
+    if (!item) return;
+    setMenuOpen(false, true);
+    void menuActions[item.dataset.menu]?.();
+  });
+  menu.addEventListener("keydown", (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(event.key)) return;
+    if (event.key === "Tab") { setMenuOpen(false, true); return; }
+    const items = [...menu.querySelectorAll("button:not([hidden]):not(:disabled)")];
+    const current = items.indexOf(document.activeElement);
+    const index = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+      : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    event.preventDefault();
+    items[index]?.focus();
   });
 
   document.addEventListener("click", (event) => {
+    if (!menu.hidden && !menu.contains(event.target) && !menuButton.contains(event.target)) setMenuOpen(false);
     if (!libraryPanel.hidden && !libraryPanel.contains(event.target)
-        && !event.target.closest("#show-bookmarks, #show-history")) closeLibrary();
+        && !event.target.closest("#show-bookmarks, #show-history, #browser-menu")) closeLibrary();
   });
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      if (!menu.hidden) {
+        event.preventDefault();
+        setMenuOpen(false, true);
+        return;
+      }
+      if (!findBar.hidden) {
+        event.preventDefault();
+        closeFind(true);
+        return;
+      }
       closeLibrary();
-      closeSettings();
     }
   });
 
@@ -621,18 +686,24 @@
   });
 
   document.getElementById("new-tab").addEventListener("click", () => {
-    closeSettings();
     void call("browser_new_tab");
   });
 
+  function pagePoint(event) {
+    const rect = pageArea.getBoundingClientRect();
+    return { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
+  }
+
   pageArea.addEventListener("click", (event) => {
     if (nativeServo) return; // Servo receives native mouse events.
+    if (event.target.closest("button") || !hasLivePage()) return;
     pageArea.focus();
-    const rect = pageArea.getBoundingClientRect();
-    void call("browser_click", {
-      x: (event.clientX - rect.left) / rect.width,
-      y: (event.clientY - rect.top) / rect.height,
-    });
+    void call(event.ctrlKey ? "browser_open_link_at" : "browser_click", pagePoint(event));
+  });
+  pageArea.addEventListener("auxclick", (event) => {
+    if (nativeServo || event.button !== 1 || !hasLivePage()) return;
+    event.preventDefault();
+    void call("browser_open_link_at", pagePoint(event));
   });
 
   pageArea.addEventListener("wheel", (event) => {
@@ -661,10 +732,30 @@
   });
 
   window.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing) return;
     const key = event.key.toLowerCase();
-    if (event.ctrlKey && event.shiftKey && key === "t") {
+    if (event.altKey && key === "f") {
       event.preventDefault();
-      closeSettings();
+      setMenuOpen(menu.hidden, true);
+    } else if (event.ctrlKey && key === "f" && hasLivePage()) {
+      event.preventDefault();
+      openFind();
+    } else if (event.ctrlKey && key === "j") {
+      event.preventDefault();
+      openDownloads();
+    } else if (event.ctrlKey && ["+", "=", "-", "0"].includes(key) && hasLivePage()) {
+      event.preventDefault();
+      if (key === "0") setZoom(100);
+      else zoomBy(key === "-" ? -25 : 25);
+    } else if (event.ctrlKey && event.shiftKey && key === "n") {
+      event.preventDefault();
+      void call("browser_open_private");
+    } else if (event.ctrlKey && !event.shiftKey && key === "n" && !nativeServo
+        && document.documentElement.dataset.privateMode !== "true") {
+      event.preventDefault();
+      void call("browser_open_window");
+    } else if (event.ctrlKey && event.shiftKey && key === "t") {
+      event.preventDefault();
       void call("browser_reopen_tab");
     } else if (event.ctrlKey && (event.key === "Tab" || key === "pageup" || key === "pagedown")) {
       event.preventDefault();
@@ -672,27 +763,22 @@
         const index = lastTabs.findIndex((tab) => tab.active);
         const backwards = event.shiftKey || key === "pageup";
         const next = (index + (backwards ? -1 : 1) + lastTabs.length) % lastTabs.length;
-        closeSettings();
         void call("browser_activate_tab", { tabId: lastTabs[next].id });
       }
     } else if (event.ctrlKey && !event.shiftKey && /^[1-8]$/.test(key)) {
       const tab = lastTabs[Number(key) - 1];
       if (tab) {
         event.preventDefault();
-        closeSettings();
         void call("browser_activate_tab", { tabId: tab.id });
       }
     } else if (event.altKey && key === "home") {
       event.preventDefault();
-      closeSettings();
       void call("browser_navigate", { address: currentPreferences.homepage });
     } else if (event.ctrlKey && key === "t") {
       event.preventDefault();
-      closeSettings();
       void call("browser_new_tab");
     } else if (event.ctrlKey && event.key.toLowerCase() === "w") {
       event.preventDefault();
-      closeSettings();
       if (activeTabId) void call("browser_close_tab", { tabId: activeTabId });
     } else if (event.ctrlKey && event.key.toLowerCase() === "l") {
       event.preventDefault();
@@ -715,6 +801,86 @@
       if (!settingsView.isOpen()) void call("browser_reload");
     }
   });
+
+  function hasLivePage() {
+    return blockedPanel.hidden && /^https?:\/\//i.test(currentTabAddress);
+  }
+
+  const downloadUrl = document.getElementById("download-url");
+  const downloadStatus = document.getElementById("download-status");
+  const downloadStart = document.getElementById("download-start");
+  function openDownloads() {
+    if (downloadsDialog.open) return;
+    closeLibrary();
+    downloadsDialog.showModal();
+    downloadUrl.focus();
+    scheduleNativeLayout();
+  }
+  downloadsDialog.addEventListener("close", () => scheduleNativeLayout());
+  document.getElementById("downloads-close").addEventListener("click", () => downloadsDialog.close());
+  document.getElementById("download-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (downloadStart.disabled) return;
+    downloadStart.disabled = true;
+    downloadStatus.textContent = i18n.t("Downloading…");
+    try {
+      const path = await invoke("browser_download", { address: downloadUrl.value });
+      const entry = document.createElement("li");
+      entry.textContent = path;
+      const list = document.getElementById("download-list");
+      list.prepend(entry);
+      if (list.children.length > 25) list.lastElementChild.remove();
+      downloadStatus.textContent = i18n.t("Download complete");
+    } catch (error) {
+      downloadStatus.textContent = String(error);
+    } finally {
+      downloadStart.disabled = false;
+    }
+  });
+
+  function setZoom(value) {
+    if (!hasLivePage() || value === currentZoom) return;
+    void call("browser_zoom", { percent: value });
+  }
+
+  function zoomBy(step) { setZoom(Math.min(200, Math.max(75, currentZoom + step))); }
+
+  function openFind() {
+    if (!hasLivePage()) return;
+    findBar.hidden = false;
+    findInput.focus();
+    findInput.select();
+    void publishSize();
+  }
+
+  function closeFind(restoreFocus = false) {
+    if (findBar.hidden) return;
+    clearTimeout(findTimer);
+    ++findRequest;
+    findBar.hidden = true;
+    findInput.value = findCount.textContent = "";
+    if (restoreFocus) pageArea.focus();
+    void publishSize();
+  }
+
+  function runFind() {
+    clearTimeout(findTimer);
+    const request = ++findRequest;
+    if (!findInput.value || !hasLivePage()) {
+      findCount.textContent = "";
+      return;
+    }
+    void call("browser_find", { tab: activeTabId, request, query: findInput.value, index: findIndex });
+  }
+  findInput.addEventListener("input", () => {
+    clearTimeout(findTimer);
+    ++findRequest;
+    findIndex = 0;
+    findTimer = setTimeout(runFind, 110);
+  });
+  findBar.addEventListener("submit", (event) => { event.preventDefault(); ++findIndex; runFind(); });
+  document.getElementById("find-previous").addEventListener("click", () => { --findIndex; runFind(); });
+  document.getElementById("find-close").addEventListener("click", () => closeFind(true));
 
   function publishSize() {
     if (nativeServo) {
@@ -768,6 +934,13 @@
         document.getElementById("back").disabled = !payload.canBack;
         document.getElementById("forward").disabled = !payload.canForward;
       }),
+      listen("browser-find-result", ({ payload }) => {
+        if (findBar.hidden || payload.tab !== activeTabId || payload.request !== findRequest) return;
+        const [selected, total] = Array.isArray(payload.result) ? payload.result : [0, 0];
+        findCount.textContent = `${selected} / ${total}`;
+        if (selected) findIndex = selected - 1;
+      }),
+      listen("browser-find-shortcut", openFind),
       listen("browser-tabs", ({ payload }) => renderTabs(payload)),
       listen("browser-title", ({ payload }) => {
         currentTitle = payload || "Untitled page";
@@ -795,6 +968,8 @@
     const privateMode = await invoke("browser_is_private");
     document.documentElement.dataset.privateMode = String(privateMode);
     privateWindowButton.hidden = !nativeServo;
+    menu.querySelector('[data-menu="private"]').hidden = false;
+    menu.querySelector('[data-menu="new-window"]').hidden = nativeServo || privateMode;
     document.getElementById("private-window-label").hidden = !privateMode;
     document.getElementById("private-home-note").hidden = !privateMode;
     if (nativeServo) {

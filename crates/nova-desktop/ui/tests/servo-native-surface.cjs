@@ -14,7 +14,7 @@ const end = source.indexOf("\n  let libraryMode =", start);
 assert.ok(start >= 0 && end > start, "native layout function is present");
 const body = source.slice(start, end);
 const create = new Function(
-  "pageArea", "settingsView", "libraryPanel", "blockedPanel",
+  "pageArea", "settingsView", "libraryPanel", "blockedPanel", "menu", "downloadsDialog",
   "requestAnimationFrame", "call", "currentTabAddress",
   '"use strict"; let nativeServo=true; let nativeLayoutQueued=false; '
   + 'let lastNativeLayout=""; ' + body
@@ -22,12 +22,13 @@ const create = new Function(
 );
 
 function fixture({ url = "https://example.org/", pageHidden = false,
-  settings = false, library = false, blocked = false, top = 111.5 } = {}) {
+  settings = false, library = false, blocked = false, menuOpen = false, downloadsOpen = false, top = 111.5 } = {}) {
   const frames = [];
   const calls = [];
   const controls = create(
     { hidden: pageHidden, getBoundingClientRect: () => ({ top }) },
     { isOpen: () => settings }, { hidden: !library }, { hidden: !blocked },
+    { hidden: !menuOpen }, { open: downloadsOpen },
     callback => frames.push(callback),
     (name, args) => { calls.push({ name, args }); return Promise.resolve(); },
     url,
@@ -58,6 +59,8 @@ for (const options of [
   { settings: true },
   { library: true },
   { blocked: true },
+  { menuOpen: true },
+  { downloadsOpen: true },
 ]) {
   const state = fixture(options);
   state.scheduleNativeLayout();

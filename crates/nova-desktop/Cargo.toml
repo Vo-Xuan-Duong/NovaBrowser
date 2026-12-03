@@ -18,6 +18,7 @@ servo-embed = []
 [dependencies]
 obscura-browser = { workspace = true, features = ["render"], optional = true }
 obscura-render = { workspace = true, features = ["paint"], optional = true }
+obscura-net = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }

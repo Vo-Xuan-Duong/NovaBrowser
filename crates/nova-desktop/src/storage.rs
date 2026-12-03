@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ impl Default for BrowserSettings {
             homepage: "nova://home".to_string(),
             startup: "restore".to_string(),
             new_tab: "nova".to_string(),
-            search_engine: "google".to_string(),
+            search_engine: "duckduckgo".to_string(),
             save_history: true,
             show_home_button: false,
             show_bookmarks_bar: false,
@@ -82,7 +82,7 @@ impl BrowserSettings {
             self.new_tab = "nova".to_string();
         }
         if !matches!(self.search_engine.as_str(), "google" | "bing" | "duckduckgo") {
-            self.search_engine = "google".to_string();
+            self.search_engine = "duckduckgo".to_string();
         }
         if !matches!(self.language.as_str(), "system" | "en" | "vi") {
             self.language = "system".to_string();
@@ -122,7 +122,7 @@ impl BrowserSession {
         let mut selected = None;
         for (original_index, mut tab) in self.tabs.into_iter().enumerate() {
             if tabs.len() >= MAX_TABS { break; }
-            let valid = tab.url.is_empty() || tab.url == "nova://home" || (
+            let valid = tab.url.is_empty() || matches!(tab.url.as_str(), "nova://home" | "nova://settings") || (
                 tab.url.len() <= MAX_SESSION_URL_LENGTH
                     && Url::parse(&tab.url).ok().is_some_and(|url| {
                         matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
@@ -146,6 +146,7 @@ impl BrowserSession {
 #[serde(default)]
 struct BrowserData {
     bookmarks: Vec<Bookmark>,
+    home_shortcuts: Vec<Bookmark>,
     visits: Vec<Visit>,
     settings: BrowserSettings,
     session: BrowserSession,
@@ -153,10 +154,31 @@ struct BrowserData {
 
 pub struct BrowserDataStore {
     path: Option<PathBuf>,
-    data: Mutex<BrowserData>,
+    data: Arc<Mutex<BrowserData>>,
+    restores_session: bool,
 }
 
 impl BrowserDataStore {
+    pub fn home_shortcuts(&self) -> Vec<Bookmark> {
+        self.lock().home_shortcuts.clone()
+    }
+
+    pub fn save_home_shortcuts(&self, shortcuts: Vec<Bookmark>) -> Result<(), String> {
+        if shortcuts.len() > 8 || shortcuts.iter().any(|item| {
+            item.title.trim().is_empty() || item.title.chars().count() > 80
+                || crate::engine_api::external_page_url(&item.url).is_err()
+        }) {
+            return Err("Invalid Home shortcut".into());
+        }
+        let mut data = self.lock();
+        let previous = std::mem::replace(&mut data.home_shortcuts, shortcuts);
+        if let Err(error) = self.save(&data) {
+            data.home_shortcuts = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn load(path: PathBuf) -> Self {
         let mut data: BrowserData = fs::read(&path)
             .ok()
@@ -183,7 +205,8 @@ impl BrowserDataStore {
         data.settings = data.settings.sanitized();
         Self {
             path: Some(path),
-            data: Mutex::new(data),
+            data: Arc::new(Mutex::new(data)),
+            restores_session: true,
         }
     }
 
@@ -192,7 +215,11 @@ impl BrowserDataStore {
         let mut data = BrowserData::default();
         data.settings.save_history = false;
         data.settings.startup = "homepage".into();
-        Self { path: None, data: Mutex::new(data) }
+        Self { path: None, data: Arc::new(Mutex::new(data)), restores_session: false }
+    }
+
+    pub fn secondary_window(&self) -> Self {
+        Self { path: self.path.clone(), data: self.data.clone(), restores_session: false }
     }
 
     pub fn is_private(&self) -> bool { self.path.is_none() }
@@ -207,7 +234,10 @@ impl BrowserDataStore {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let bytes = serde_json::to_vec_pretty(data).map_err(|error| error.to_string())?;
-        fs::write(path, bytes).map_err(|error| error.to_string())
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let result = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+        if result.is_err() { let _ = fs::remove_file(&temporary); }
+        result.map_err(|error| error.to_string())
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -258,11 +288,12 @@ impl BrowserDataStore {
     }
 
     pub fn session(&self) -> BrowserSession {
+        if !self.restores_session { return BrowserSession::default(); }
         self.lock().session.clone().sanitized()
     }
 
     pub fn save_session(&self, session: BrowserSession) -> Result<(), String> {
-        if self.is_private() { return Ok(()); }
+        if !self.restores_session { return Ok(()); }
         let mut data = self.lock();
         data.session = session.sanitized();
         self.save(&data)
@@ -329,6 +360,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn secondary_window_shares_shortcuts_but_not_restored_tabs() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("nova-window-{}-{stamp}.json", std::process::id()));
+        let primary = BrowserDataStore::load(path.clone());
+        let secondary = primary.secondary_window();
+        let private = BrowserDataStore::private();
+        let shortcut = Bookmark { title: "Example".into(), url: "https://example.org/".into() };
+        secondary.save_home_shortcuts(vec![shortcut]).unwrap();
+        assert_eq!(primary.home_shortcuts()[0].title, "Example");
+        assert!(private.home_shortcuts().is_empty());
+        let saved = BrowserSession { tabs: vec![SessionTab { title: "Settings".into(), url: "nova://settings".into() }], active_index: 0 };
+        primary.save_session(saved.clone()).unwrap();
+        secondary.save_session(BrowserSession::default()).unwrap();
+        assert!(secondary.session().tabs.is_empty());
+        let reloaded = BrowserDataStore::load(path.clone());
+        assert_eq!(reloaded.session(), saved);
+        assert_eq!(reloaded.home_shortcuts()[0].url, "https://example.org/");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn private_profile_never_records_visits_or_sessions() {
         let store = BrowserDataStore::private();
         assert!(store.is_private());
@@ -356,7 +408,7 @@ mod tests {
         let search: BrowserSettings = serde_json::from_str(
             r#"{"theme":"dark","homepage":"hello browser"}"#
         ).unwrap();
-        assert!(search.sanitized().homepage.starts_with("https://www.google.com/search?q="));
+        assert!(search.sanitized().homepage.starts_with("https://html.duckduckgo.com/html/?q="));
     }
 
     #[test]
@@ -368,7 +420,7 @@ mod tests {
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.startup, "restore");
         assert_eq!(settings.new_tab, "nova");
-        assert_eq!(settings.search_engine, "google");
+        assert_eq!(settings.search_engine, "duckduckgo");
         assert!(settings.save_history);
     }
 
@@ -419,7 +471,7 @@ mod tests {
         assert_eq!(safe.theme, "system");
         assert_eq!(safe.startup, "restore");
         assert_eq!(safe.new_tab, "nova");
-        assert_eq!(safe.search_engine, "google");
+        assert_eq!(safe.search_engine, "duckduckgo");
         assert!(!safe.save_history);
         assert!(!safe.show_home_button);
         assert!(!safe.show_bookmarks_bar);

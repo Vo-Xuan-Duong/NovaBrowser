@@ -17,11 +17,13 @@ pub fn build_search_url(query: &str, provider: &str) -> Result<String, &'static 
     let base = match provider {
         "google" => "https://www.google.com/search?q=",
         "bing" => "https://www.bing.com/search?q=",
-        "duckduckgo" => "https://duckduckgo.com/?q=",
+        "duckduckgo" => "https://html.duckduckgo.com/html/?q=",
         _ => return Err("Unsupported search engine"),
     };
     let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-    Ok(format!("{base}{encoded}"))
+    // DuckDuckGo's documented redirect-off option gives every result a direct link.
+    let options = if provider == "duckduckgo" { "&kd=-1" } else { "" };
+    Ok(format!("{base}{encoded}{options}"))
 }
 
 /// Detect a Google search redirected to Google's own unusual-traffic page.
@@ -193,9 +195,10 @@ mod tests {
         let bing = normalize_address_with_search("rust language", "bing").unwrap();
         let duck = normalize_address_with_search("rust language", "duckduckgo").unwrap();
         assert_eq!(url::Url::parse(&bing).unwrap().host_str(), Some("www.bing.com"));
-        assert_eq!(url::Url::parse(&duck).unwrap().host_str(), Some("duckduckgo.com"));
+        assert_eq!(url::Url::parse(&duck).unwrap().host_str(), Some("html.duckduckgo.com"));
         let q = url::Url::parse(&duck).unwrap();
         assert_eq!(q.query_pairs().find(|(key, _)| key == "q").unwrap().1, "rust language");
+        assert!(q.query_pairs().any(|(key, value)| key == "kd" && value == "-1"));
         assert_eq!(normalize_address_with_search("example.com", "bing").unwrap(), "https://example.com/");
     }
 

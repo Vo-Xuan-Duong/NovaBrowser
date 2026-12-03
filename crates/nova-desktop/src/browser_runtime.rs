@@ -33,6 +33,7 @@ struct BrowserTab {
     last_frame: Option<u64>,
     restore_url: Option<String>,
     blocked_search: Option<String>,
+    zoom: u16,
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     servo_can_back: bool,
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
@@ -72,6 +73,7 @@ impl BrowserTab {
             last_frame: None,
             restore_url: None,
             blocked_search: None,
+            zoom: 100,
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             servo_can_back: false,
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
@@ -121,6 +123,7 @@ struct TabInfo {
     active: bool,
     closable: bool,
     sleeping: bool,
+    zoom: u16,
 }
 
 fn report(app: &impl ShellHost, address: Option<String>, message: String, loading: bool) {
@@ -164,6 +167,7 @@ fn publish_tab_list(app: &impl ShellHost, tabs: &[BrowserTab], active_id: &str) 
             address: tab.address.clone(),
             active: tab.id == active_id,
             closable,
+            zoom: tab.zoom,
             sleeping: tab.restore_url.is_some()
                 && (tab.address.starts_with("https://") || tab.address.starts_with("http://")),
         })
@@ -253,7 +257,7 @@ fn navigate(
     publish_search_blocked(app, tab);
     // Internal Home is part of the trusted Tauri chrome, never a network page
     // or JavaScript payload passed to the Obscura engine.
-    if target == "nova://home" {
+    if matches!(target, "nova://home" | "nova://settings") {
         #[cfg(all(feature = "servo-embed", target_os = "windows"))]
         {
             if tab.address.starts_with("http://") || tab.address.starts_with("https://") {
@@ -267,11 +271,11 @@ fn navigate(
             tab.history.record(target.to_string());
         }
         tab.address = target.to_string();
-        tab.title = "New tab".to_string();
+        tab.title = if target == "nova://settings" { "Settings" } else { "New tab" }.into();
         tab.last_frame = None;
         tab.restore_url = None;
         let _ = app.emit("browser-frame", String::new());
-        report(app, Some(target.to_string()), "New tab".into(), false);
+        report(app, Some(target.to_string()), tab.title.clone(), false);
         publish_tab_title(app, &tab.title);
         publish_buttons(app, tab);
         return;
@@ -369,7 +373,7 @@ fn navigate(
             if tab.blocked_search.is_some() {
                 let _ = app.emit("browser-frame", String::new());
             } else {
-                capture(tab.page.as_ref().expect("legacy page only"), viewport, app, &mut tab.last_frame);
+                capture(tab.page.as_ref().expect("legacy page only"), viewport.zoomed(tab.zoom), app, &mut tab.last_frame);
             }
         }
         Err(error) => report(app, None, format!("Navigation error: {error}"), false),
@@ -377,7 +381,24 @@ fn navigate(
     }
 }
 
-/// Observe same-document navigation where the engine has updated its URL.
+#[cfg(not(feature = "servo-embed"))]
+fn settle_page(page: &mut Page, runtime: &tokio::runtime::Runtime, app: &impl ShellHost, ms: u64) {
+    runtime.block_on(page.settle(ms));
+    let loading = page.has_pending_navigation();
+    if loading {
+        report(app, None, "Loading page".into(), true);
+    }
+    match runtime.block_on(page.process_pending_navigation()) {
+        Ok(_) if loading => {
+            runtime.block_on(page.prepare_screenshot_resources(180));
+            report(app, None, "Page loaded".into(), false);
+        }
+        Err(error) => report(app, None, format!("Navigation error: {error}"), false),
+        _ => {}
+    }
+}
+
+/// Observe website navigation after the engine has committed its URL.
 #[cfg(not(feature = "servo-embed"))]
 fn sync_history(tab: &mut BrowserTab, app: &impl ShellHost, browser_data: &BrowserDataStore) -> bool {
     let url = tab.page.as_mut().expect("legacy page only").url_string();
@@ -446,7 +467,7 @@ fn publish_active_tab(app: &impl ShellHost, tabs: &mut [BrowserTab], active_id: 
     if tab.blocked_search.is_some() {
         let _ = app.emit("browser-frame", String::new());
     } else if tab.address.starts_with("http://") || tab.address.starts_with("https://") {
-        capture(tab.page.as_ref().expect("legacy page only"), viewport, app, &mut tab.last_frame);
+        capture(tab.page.as_ref().expect("legacy page only"), viewport.zoomed(tab.zoom), app, &mut tab.last_frame);
     } else {
         let _ = app.emit("browser-frame", String::new());
     }
@@ -517,7 +538,7 @@ pub(crate) fn engine_thread(
     #[cfg(feature = "servo-embed")]
     let context: Option<Arc<BrowserContext>> = None;
     #[cfg(not(feature = "servo-embed"))]
-    let context = Some(Arc::new(BrowserContext::new("nova-default".to_owned())));
+    let context = app.browser_context().or_else(|| Some(Arc::new(BrowserContext::new("nova-default".to_owned()))));
     let mut viewport = Viewport::DEFAULT;
     // Recover tab metadata without opening every saved website at once.
     // Inactive tabs are restored lazily when the user selects them.
@@ -662,11 +683,25 @@ pub(crate) fn engine_thread(
                         publish_search_blocked(&app, tab);
                         tab.last_frame = None;
                         #[cfg(not(feature = "servo-embed"))]
-                        capture(tab.page.as_ref().expect("legacy page only"), viewport, &app, &mut tab.last_frame);
+                        capture(tab.page.as_ref().expect("legacy page only"), viewport.zoomed(tab.zoom), &app, &mut tab.last_frame);
                     }
                 }
             }
-            Ok(Command::NewTab) => {
+            Ok(command @ (Command::NewTab | Command::NewTabAt(_))) => {
+                let requested = match command {
+                    Command::NewTabAt(address) => Some(address),
+                    _ => None,
+                };
+                if requested.as_deref() == Some("nova://settings") {
+                    if let Some(tab) = tabs.iter_mut().find(|tab| tab.address == "nova://settings") {
+                        active_id = tab.id.clone();
+                        tab.restore_url = None;
+                        tab.history.record(tab.address.clone());
+                        publish_active_tab(&app, &mut tabs, &active_id, viewport);
+                        persist_session(&browser_data, &tabs, &active_id);
+                        continue;
+                    }
+                }
                 if tabs.len() >= MAX_TABS {
                     report(&app, None, format!("Too many tabs (maximum {MAX_TABS})"), false);
                     continue;
@@ -675,14 +710,16 @@ pub(crate) fn engine_thread(
                 next_tab_id += 1;
                 tabs.push(BrowserTab::new(id.clone(), context.clone(), viewport));
                 active_id = id;
-                publish_active_tab(&app, &mut tabs, &active_id, viewport);
+                if requested.is_none() {
+                    publish_active_tab(&app, &mut tabs, &active_id, viewport);
+                }
                 let settings = browser_data.settings();
                 let new_tab_target = match settings.new_tab.as_str() {
                     "nova" => Some("nova://home"),
                     "homepage" => Some(settings.homepage.as_str()),
                     _ => None,
                 };
-                if let Some(target) = new_tab_target {
+                if let Some(target) = requested.as_deref().or(new_tab_target) {
                     if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
                         navigate(tab, &runtime, viewport, &app, &browser_data, target, None);
                     }
@@ -889,6 +926,53 @@ pub(crate) fn engine_thread(
                     }
                 }
             }
+            Ok(Command::Zoom(percent)) => {
+                let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id
+                    && tab.blocked_search.is_none() && engine_api::external_page_url(&tab.address).is_ok()) else { continue; };
+                #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+                if let Some(bridge) = app.renderer() {
+                    if let Err(error) = bridge.send(servo_embed::Control::Zoom { tab: tab.id.clone(), percent }) {
+                        report(&app, None, format!("Navigation error: {error}"), false);
+                        continue;
+                    }
+                }
+                tab.zoom = percent;
+                #[cfg(not(feature = "servo-embed"))]
+                if let Some(page) = tab.page.as_mut() {
+                    let size = viewport.zoomed(percent);
+                    page.set_viewport(size.css_size());
+                    tab.last_frame = None;
+                    capture(page, size, &app, &mut tab.last_frame);
+                }
+                publish_tab_list(&app, &tabs, &active_id);
+            }
+            Ok(Command::Find { tab: tab_id, request, query, index }) => {
+                let Some(tab) = tabs.iter_mut().find(|tab| tab.id == tab_id && tab.id == active_id
+                    && tab.blocked_search.is_none() && engine_api::external_page_url(&tab.address).is_ok()) else { continue; };
+                #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+                if let Some(bridge) = app.renderer() {
+                    let _ = bridge.send(servo_embed::Control::Find { tab: tab_id, request, query, index });
+                }
+                #[cfg(not(feature = "servo-embed"))]
+                if let Some(page) = tab.page.as_mut() {
+                    let query = serde_json::to_string(&query).expect("serializing a string");
+                    let script = format!("({})({query}, {index})", include_str!("page_find.js").trim());
+                    let result = page.evaluate(&script);
+                    let _ = app.emit("browser-find-result", serde_json::json!({"tab":tab_id,"request":request,"result":result}));
+                    capture(page, viewport.zoomed(tab.zoom), &app, &mut tab.last_frame);
+                }
+            }
+            Ok(Command::OpenLinkAt(x, y)) => {
+                #[cfg(not(feature = "servo-embed"))]
+                if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id && tab.blocked_search.is_none()) {
+                    let page = tab.page.as_mut().expect("legacy page only");
+                    if let Some(url) = input::link_at(page, viewport.zoomed(tab.zoom), x, y) {
+                        let _ = app.commands().send(Command::NewTabAt(url));
+                    }
+                }
+                #[cfg(feature = "servo-embed")]
+                let _ = (x, y);
+            }
             Ok(Command::Resize(width, height)) => {
                 #[cfg(feature = "servo-embed")]
                 continue;
@@ -897,14 +981,14 @@ pub(crate) fn engine_thread(
                     if next.width != viewport.width || next.height != viewport.height {
                         viewport = next;
                         for tab in &mut tabs {
-                            tab.page.as_mut().expect("legacy page only").set_viewport(next.css_size());
+                            tab.page.as_mut().expect("legacy page only").set_viewport(next.zoomed(tab.zoom).css_size());
                             tab.last_frame = None;
                         }
                         if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == active_id) {
                             if tab.blocked_search.is_none()
                                 && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
                             {
-                                capture(tab.page.as_ref().expect("legacy page only"), next, &app, &mut tab.last_frame);
+                                capture(tab.page.as_ref().expect("legacy page only"), next.zoomed(tab.zoom), &app, &mut tab.last_frame);
                             }
                         }
                     }
@@ -918,11 +1002,16 @@ pub(crate) fn engine_thread(
                     if tab.blocked_search.is_none()
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
                     {
-                        input::click(tab.page.as_mut().expect("legacy page only"), viewport, x, y);
-                        runtime.block_on(tab.page.as_mut().expect("legacy page only").settle(60));
+                        let page = tab.page.as_mut().expect("legacy page only");
+                        let size = viewport.zoomed(tab.zoom);
+                        if let Some(url) = input::click(page, size, x, y) {
+                            let _ = app.commands().send(Command::NewTabAt(url));
+                            continue;
+                        }
+                        settle_page(tab.page.as_mut().expect("legacy page only"), &runtime, &app, 60);
                         let history_changed = sync_history(tab, &app, &browser_data);
                         if tab.blocked_search.is_none() {
-                            capture(tab.page.as_ref().expect("legacy page only"), viewport, &app, &mut tab.last_frame);
+                            capture(tab.page.as_ref().expect("legacy page only"), viewport.zoomed(tab.zoom), &app, &mut tab.last_frame);
                         }
                         publish_tab_list(&app, &tabs, &active_id);
                         if history_changed {
@@ -939,9 +1028,16 @@ pub(crate) fn engine_thread(
                     if tab.blocked_search.is_none()
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
                     {
-                        input::scroll(tab.page.as_mut().expect("legacy page only"), viewport, x, y, dx, dy);
-                        runtime.block_on(tab.page.as_mut().expect("legacy page only").settle(40));
-                        capture(tab.page.as_ref().expect("legacy page only"), viewport, &app, &mut tab.last_frame);
+                        input::scroll(tab.page.as_mut().expect("legacy page only"), viewport.zoomed(tab.zoom), x, y, dx, dy);
+                        settle_page(tab.page.as_mut().expect("legacy page only"), &runtime, &app, 40);
+                        let history_changed = sync_history(tab, &app, &browser_data);
+                        if tab.blocked_search.is_none() {
+                            capture(tab.page.as_ref().expect("legacy page only"), viewport.zoomed(tab.zoom), &app, &mut tab.last_frame);
+                        }
+                        if history_changed {
+                            publish_tab_list(&app, &tabs, &active_id);
+                            persist_session(&browser_data, &tabs, &active_id);
+                        }
                     }
                 }
             }
@@ -954,10 +1050,10 @@ pub(crate) fn engine_thread(
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
                     {
                         input::key(tab.page.as_mut().expect("legacy page only"), &key);
-                        runtime.block_on(tab.page.as_mut().expect("legacy page only").settle(40));
+                        settle_page(tab.page.as_mut().expect("legacy page only"), &runtime, &app, 40);
                         let history_changed = sync_history(tab, &app, &browser_data);
                         if tab.blocked_search.is_none() {
-                            capture(tab.page.as_ref().expect("legacy page only"), viewport, &app, &mut tab.last_frame);
+                            capture(tab.page.as_ref().expect("legacy page only"), viewport.zoomed(tab.zoom), &app, &mut tab.last_frame);
                         }
                         publish_tab_list(&app, &tabs, &active_id);
                         if history_changed {
@@ -976,13 +1072,16 @@ pub(crate) fn engine_thread(
                     // The hidden WebView may redirect or finish loading after
                     // its tab switched to nova://home. Preserve the trusted
                     // internal route and update only its return target.
-                    if tab.address == "nova://home" {
+                    if matches!(tab.address.as_str(), "nova://home" | "nova://settings") {
                         if let Some((previous_url, _)) = tab.servo_home_back.as_mut() {
                             *previous_url = url;
                         }
                         continue;
                     }
                     if tab.address != url {
+                        if let Some(query) = blocked_google_search_query(&tab.address, &url) {
+                            tab.blocked_search = Some(query);
+                        }
                         tab.history.record(url.clone());
                         tab.address = url.clone();
                     }
@@ -991,11 +1090,12 @@ pub(crate) fn engine_thread(
                     // signal for recording visits.
                     if tab.servo_last_recorded_url.as_deref() != Some(url.as_str()) {
                         tab.servo_last_recorded_url = Some(url.clone());
-                        if browser_data.settings().save_history {
+                        if tab.blocked_search.is_none() && browser_data.settings().save_history {
                             let _ = browser_data.record_visit(tab.title.clone(), url.clone());
                         }
                     }
                     if tab_id == active_id {
+                        publish_search_blocked(&app, tab);
                         report(&app, Some(url), "Page loaded".into(), false);
                         publish_buttons(&app, tab);
                     }
@@ -1048,6 +1148,15 @@ pub(crate) fn engine_thread(
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             Ok(Command::ServoConsole(result)) => {
                 let _ = app.emit("browser-console-result", result);
+            }
+            #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+            Ok(Command::ServoFind(result)) => {
+                let _ = app.emit("browser-find-result", result);
+            }
+            #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+            Ok(Command::ServoFindShortcut) => {
+                app.focus_address();
+                let _ = app.emit("browser-find-shortcut", ());
             }
             #[cfg(all(feature = "servo-embed", target_os = "windows"))]
             Ok(Command::ServoSiteData(result)) => {
@@ -1131,13 +1240,12 @@ pub(crate) fn engine_thread(
                     if tab.blocked_search.is_none()
                         && (tab.address.starts_with("http://") || tab.address.starts_with("https://"))
                     {
-                        runtime.block_on(async {
-                            tab.page.as_mut().expect("legacy page only").settle(50).await;
-                            tab.page.as_mut().expect("legacy page only").prepare_screenshot_resources(75).await;
-                        });
+                        let page = tab.page.as_mut().expect("legacy page only");
+                        settle_page(page, &runtime, &app, 50);
+                        runtime.block_on(page.prepare_screenshot_resources(75));
                         let history_changed = sync_history(tab, &app, &browser_data);
                         if tab.blocked_search.is_none() {
-                            capture(tab.page.as_ref().expect("legacy page only"), viewport, &app, &mut tab.last_frame);
+                            capture(tab.page.as_ref().expect("legacy page only"), viewport.zoomed(tab.zoom), &app, &mut tab.last_frame);
                         }
                         publish_tab_list(&app, &tabs, &active_id);
                         if history_changed {
@@ -1177,6 +1285,23 @@ mod tests {
         fn renderer(&self) -> Option<&crate::servo_embed::ServoBridge> { None }
         #[cfg(all(feature = "servo-embed", target_os = "windows"))]
         fn focus_address(&self) {}
+    }
+
+    #[cfg(not(feature = "servo-embed"))]
+    #[test]
+    fn page_settling_follows_a_clicked_link() {
+        let (commands, _rx) = mpsc::channel();
+        let host = MockShell { commands, events: RefCell::new(Vec::new()) };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = runtime.enter();
+        let mut page = Page::new("link-test".into(), Arc::new(BrowserContext::new("link-test".into())));
+        let start = "data:text/html,%3Ca%20href%3D%27about%3Ablank%27%3EOpen%3C%2Fa%3E";
+        runtime.block_on(page.navigate_with_wait(start, WaitUntil::Load)).unwrap();
+        page.evaluate("document.querySelector('a').click()");
+        assert!(page.has_pending_navigation());
+        settle_page(&mut page, &runtime, &host, 30);
+        assert!(!page.has_pending_navigation());
+        assert_eq!(page.url_string(), "about:blank");
     }
 
     #[test]

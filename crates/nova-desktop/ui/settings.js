@@ -2,7 +2,7 @@
 (() => {
   "use strict";
 
-  function create({ invoke, onOpen, onClose, onRoute, onSaved, getConsoleTab }) {
+  function create({ invoke, listen, onOpen, onClose, onRoute, onSaved, onRequestClose, getConsoleTab }) {
     const i18n = window.NovaI18n;
     const page = document.getElementById("settings-page");
     const form = document.getElementById("settings-form");
@@ -66,7 +66,7 @@
     const sections = [...page.querySelectorAll("[data-settings-panel]")];
     const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
     const labels = {
-      general: "General", appearance: "Appearance", language: "Language & region",
+      general: "Startup", appearance: "Appearance", language: "Language & region",
       search: "Search engine", tabs: "Tabs",
       performance: "Performance", privacy: "Privacy & data", developer: "Developer tools", about: "About NovaBrowser",
     };
@@ -132,7 +132,7 @@
       homepage.value = settings.homepage || "nova://home";
       startup.value = settings.startup || "restore";
       newTab.value = settings.newTab || "nova";
-      searchEngine.value = settings.searchEngine || "google";
+      searchEngine.value = settings.searchEngine || "duckduckgo";
       saveHistory.checked = settings.saveHistory !== false;
       showHome.checked = settings.showHomeButton === true;
       showBookmarks.checked = settings.showBookmarksBar === true;
@@ -199,16 +199,18 @@
       }
     }
 
-    async function open(name = "general") {
-      if (pending) return;
+    let openGeneration = 0;
+    async function open(name = "general", isCurrent) {
       if (!page.hidden) {
         selectSection(name, { clearSearch: true });
         return;
       }
+      const generation = ++openGeneration;
       const [fresh, engine] = await Promise.all([
         invoke("browser_get_settings"),
         invoke("browser_get_engine_info").catch(() => null),
       ]);
+      if (generation !== openGeneration || !isCurrent()) return;
       persisted = { ...fresh };
       fill(persisted);
       const privateMode = document.documentElement.dataset.privateMode === "true";
@@ -239,7 +241,8 @@
     }
 
     function close() {
-      if (page.hidden || pending) return;
+      ++openGeneration;
+      if (page.hidden) return;
       if (persisted) {
         applyTheme(persisted.theme);
         i18n.setLanguage(persisted.language || "system");
@@ -277,7 +280,7 @@
         }
       }
     });
-    document.getElementById("close-settings").addEventListener("click", close);
+    document.getElementById("close-settings").addEventListener("click", onRequestClose);
     resetButton.addEventListener("click", () => {
       if (!persisted || pending) return;
       fill(persisted);
@@ -427,7 +430,7 @@
           resolveResponse = resolve;
           rejectResponse = reject;
         });
-        unsubscribe = await window.__TAURI__.event.listen("browser-console-result", ({ payload }) => {
+        unsubscribe = await listen("browser-console-result", ({ payload }) => {
           if (payload?.request_id !== requestId || payload.tab !== tab.id || payload.action !== action) return;
           if (payload.result?.ok === true) resolveResponse(payload.result);
           else rejectResponse(new Error(payload.result?.error || "Console request failed"));
@@ -477,7 +480,7 @@
           resolveResponse = resolve;
           rejectResponse = reject;
         });
-        unsubscribe = await window.__TAURI__.event.listen("browser-site-data-result", ({ payload }) => {
+        unsubscribe = await listen("browser-site-data-result", ({ payload }) => {
           if (payload?.request_id !== requestId || payload.action !== action) return;
           if (payload.result?.ok === true) resolveResponse(payload.result);
           else rejectResponse(new Error(payload.result?.error || "Site data operation failed"));

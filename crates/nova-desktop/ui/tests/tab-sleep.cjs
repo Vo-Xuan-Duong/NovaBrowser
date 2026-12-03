@@ -38,10 +38,10 @@ assert.match(main, /sleeping: tab\.restore_url\.is_some\(\)/,
 assert.match(ui, /addEventListener\("contextmenu"/);
 assert.match(ui, /browser_sleep_tab/);
 assert.match(ui, /browser_activate_tab/);
-assert.match(ui, /addAction\("New tab", "plus", \(\) => \{\s*closeSettings\(\);/,
-  "Context-menu new-tab action must leave the Settings page");
-assert.match(ui, /if \(tab\.active\) closeSettings\(\);/,
-  "Closing the active tab from its menu must leave Settings");
+assert.match(ui, /addAction\("New tab", "plus", \(\) => \{\s*void call\("browser_new_tab"\)/,
+  "The tab menu must use the browser's normal tab activation path");
+assert.match(ui, /if \(currentTabAddress === "nova:\/\/settings"\) \{[\s\S]*?return;\s*\}\s*settingsView\.close\(\);/,
+  "Settings visibility follows the active tab");
 
 assert.match(ui, /tab\.sleeping \? "moon"/);
 assert.match(ui, /event\.key === "ContextMenu"/);

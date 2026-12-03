@@ -55,7 +55,7 @@
 
         <form class="omnibox" id="address-form" autocomplete="off">
           <span class="site-controls" aria-hidden="true" data-icon="sliders-horizontal"></span>
-          <input id="address" type="text" spellcheck="false" aria-label="Search or type a URL" placeholder="Search or type a URL" value="https://example.com/" />
+          <input id="address" type="text" spellcheck="false" aria-label="Search or type a URL" placeholder="Search or type a URL" />
           <span id="permission-blocked" class="permission-blocked" role="status" aria-live="polite" hidden></span>
           <button class="bookmark-button" id="bookmark-current" type="button" aria-label="Bookmark this page" title="Bookmark this page">
           <span class="icon-slot" data-icon="bookmark" aria-hidden="true"></span>
@@ -70,12 +70,52 @@
         <button class="toolbar-button library-button" id="new-private-window" aria-label="New private window" title="New private window" hidden>
           <span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span>
         </button>
-        <button class="toolbar-button library-button" id="show-settings" aria-label="Settings" title="Settings">
-          <span class="icon-slot" data-icon="settings-2" aria-hidden="true"></span>
+        <button class="toolbar-button" id="browser-menu-button" aria-label="Browser menu" title="Browser menu" aria-haspopup="menu" aria-expanded="false" aria-controls="browser-menu">
+          <span class="icon-slot menu-dots" data-icon="ellipsis" aria-hidden="true"></span>
         </button>
       </nav>
 
+      <div class="browser-menu" id="browser-menu" role="menu" aria-label="Browser menu" hidden>
+        <button type="button" role="menuitem" data-menu="new-tab"><span class="icon-slot" data-icon="plus" aria-hidden="true"></span><span>New tab</span><kbd>Ctrl+T</kbd></button>
+        <button type="button" role="menuitem" data-menu="new-window"><span class="icon-slot" data-icon="external-link" aria-hidden="true"></span><span>New window</span><kbd>Ctrl+N</kbd></button>
+        <button type="button" role="menuitem" data-menu="reopen"><span class="icon-slot" data-icon="rotate-cw" aria-hidden="true"></span><span>Reopen closed tab</span><kbd>Ctrl+Shift+T</kbd></button>
+        <button type="button" role="menuitem" data-menu="private" hidden><span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span><span>New private window</span><kbd>Ctrl+Shift+N</kbd></button>
+        <hr role="separator" />
+        <button type="button" role="menuitem" data-menu="history"><span class="icon-slot" data-icon="clock" aria-hidden="true"></span><span>History</span><kbd>Ctrl+H</kbd></button>
+        <button type="button" role="menuitem" data-menu="downloads"><span class="icon-slot" data-icon="download" aria-hidden="true"></span><span>Downloads</span><kbd>Ctrl+J</kbd></button>
+        <button type="button" role="menuitem" data-menu="bookmarks"><span class="icon-slot" data-icon="bookmark" aria-hidden="true"></span><span>Bookmarks</span><kbd>Ctrl+Shift+B</kbd></button>
+        <button type="button" role="menuitem" data-menu="privacy"><span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span><span>Privacy &amp; data</span></button>
+        <hr role="separator" />
+        <button type="button" role="menuitem" data-menu="find"><span class="icon-slot" data-icon="search" aria-hidden="true"></span><span>Find in page</span><kbd>Ctrl+F</kbd></button>
+        <button type="button" role="menuitem" data-menu="zoom-out"><span class="icon-slot" data-icon="minus" aria-hidden="true"></span><span>Zoom out</span><kbd>Ctrl+−</kbd></button>
+        <button type="button" role="menuitem" data-menu="zoom-reset"><span class="icon-slot" data-icon="square" aria-hidden="true"></span><span id="zoom-label">100%</span><kbd>Ctrl+0</kbd></button>
+        <button type="button" role="menuitem" data-menu="zoom-in"><span class="icon-slot" data-icon="plus" aria-hidden="true"></span><span>Zoom in</span><kbd>Ctrl++</kbd></button>
+        <hr role="separator" />
+        <button type="button" role="menuitem" data-menu="settings"><span class="icon-slot" data-icon="settings-2" aria-hidden="true"></span><span>Settings</span><kbd>Ctrl+,</kbd></button>
+        <button type="button" role="menuitem" data-menu="exit"><span class="icon-slot" data-icon="x" aria-hidden="true"></span><span>Close window</span></button>
+      </div>
+
+      <dialog id="downloads-dialog" class="shortcut-dialog downloads-dialog" aria-labelledby="downloads-title">
+        <h2 id="downloads-title">Downloads</h2>
+        <form id="download-form">
+          <label>File URL <input id="download-url" type="url" maxlength="4096" required /></label>
+          <div class="shortcut-dialog-actions">
+            <button id="downloads-close" type="button">Close</button>
+            <button id="download-start" type="submit">Download</button>
+          </div>
+        </form>
+        <p id="download-status" role="status" aria-live="polite"></p>
+        <ul id="download-list"></ul>
+      </dialog>
+
       <div class="bookmarks-bar" id="bookmarks-bar" aria-label="Bookmarks bar" hidden></div>
+      <form id="find-bar" class="find-bar" autocomplete="off" hidden>
+        <input id="find-query" aria-label="Find in page" placeholder="Find in page" maxlength="128" />
+        <output id="find-count" aria-live="polite"></output>
+        <button id="find-previous" type="button" aria-label="Previous match"><span class="icon-slot" data-icon="chevron-left" aria-hidden="true"></span></button>
+        <button type="submit" aria-label="Next match"><span class="icon-slot" data-icon="chevron-right" aria-hidden="true"></span></button>
+        <button id="find-close" type="button" aria-label="Close find"><span class="icon-slot" data-icon="x" aria-hidden="true"></span></button>
+      </form>
 
       <div class="loading-track"><div class="loading-indicator" id="loading-indicator"></div></div>
 
@@ -103,57 +143,55 @@
             <p class="search-blocked-note">Your default search engine will not change. A query is sent to another provider only when you choose it.</p>
           </div>
         </section>
-        <div class="status-bubble" id="status-bubble" role="status" aria-live="polite">
-          <span class="status-dot"></span>
-          <span class="status-message" id="status-message">Starting browser engine</span>
-        </div>
       </section>
+
+      <div class="status-bubble" id="status-bubble" role="status" aria-live="polite">
+        <span class="status-dot"></span>
+        <span class="status-message" id="status-message">Starting browser engine</span>
+      </div>
 
 
       <!-- Internal new-tab page. It never loads external resources into WebView2. -->
       <section class="home-page" id="home-page" aria-label="NovaBrowser home" hidden>
         <div class="home-content">
-          <header class="home-topline">
-            <div class="home-brand"><span class="home-mark" aria-hidden="true">N</span><span>NovaBrowser</span></div>
-            <button type="button" id="home-customize" class="home-personalize">
-              <span class="icon-slot" data-icon="settings-2" aria-hidden="true"></span>Customize
-            </button>
-          </header>
           <div class="home-center">
-            <p class="home-kicker" id="home-greeting">Welcome back</p>
-            <h1 class="home-title">New tab</h1>
-            <p class="home-description">Where would you like to go?</p>
+            <h1 class="home-title">NovaBrowser</h1>
             <p class="private-home-note" id="private-home-note" hidden>Private browsing does not save history or restore tabs after closing this window. Websites and network providers can still see your activity.</p>
             <form class="home-search-box" id="home-search-form" autocomplete="off">
               <span class="icon-slot" data-icon="search" aria-hidden="true"></span>
               <input id="home-search-input" type="text" spellcheck="false" enterkeyhint="go"
-                aria-label="Search the web or enter an address"
-                placeholder="Search the web or enter an address" />
-              <button type="submit" class="home-search-submit">
-                Search <span class="icon-slot" data-icon="arrow-right" aria-hidden="true"></span>
-              </button>
+                aria-label="Search the web"
+                placeholder="Search the web" />
+              <select id="home-search-provider" aria-label="Search engine">
+                <option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option>
+              </select>
+              <button type="submit" class="home-search-submit" aria-label="Search" title="Search"><span class="icon-slot" data-icon="arrow-right" aria-hidden="true"></span></button>
             </form>
-            <div class="home-search-provider" id="home-search-provider">Search with Google</div>
           </div>
 
           <section class="home-section home-links" aria-label="Quick links">
             <div class="home-section-heading">
               <h2 id="home-shortcuts-title">Quick links</h2>
-              <button type="button" id="home-open-bookmarks">View bookmarks <span class="icon-slot" data-icon="arrow-right" aria-hidden="true"></span></button>
+              <button type="button" id="home-add-shortcut"><span class="icon-slot" data-icon="plus" aria-hidden="true"></span>Add shortcut</button>
             </div>
             <div class="home-shortcut-grid" id="home-shortcuts-list" aria-live="polite"></div>
           </section>
+          <dialog id="home-shortcut-dialog" class="shortcut-dialog" aria-labelledby="home-shortcut-label">
+            <form id="home-shortcut-form">
+              <h2 id="home-shortcut-label">Shortcut</h2>
+              <label>Name <input id="home-shortcut-name" maxlength="80" required /></label>
+              <label>Address <input id="home-shortcut-address" maxlength="4096" required /></label>
+              <p id="home-shortcut-error" role="alert" hidden></p>
+              <div class="shortcut-dialog-actions">
+                <button id="home-delete-shortcut" type="button" hidden>Remove</button>
+                <button id="home-cancel-shortcut" type="button">Cancel</button>
+                <button id="home-save-shortcut" type="submit">Save</button>
+              </div>
+            </form>
+          </dialog>
 
-          <section class="home-section home-recent" aria-label="Recent activity">
-            <div class="home-section-heading">
-              <h2>Recently visited</h2>
-              <button type="button" id="home-open-history">View history <span class="icon-slot" data-icon="arrow-right" aria-hidden="true"></span></button>
-            </div>
-            <div class="home-recent-list" id="home-recent-list"></div>
-          </section>
           <footer class="home-footer">
-            <span>NovaBrowser · New tab</span>
-            <span id="home-today"></span>
+            <button type="button" id="home-customize" class="home-personalize"><span class="icon-slot" data-icon="settings-2" aria-hidden="true"></span>Customize</button>
           </footer>
         </div>
       </section>
@@ -188,10 +226,10 @@
           </label>
           <p class="preferences-search-summary" id="settings-search-summary" aria-live="polite"></p>
           <nav class="preferences-navigation" id="settings-navigation" aria-label="Settings sections">
-            <button class="preferences-nav-item is-active" type="button" data-settings-section="general" aria-current="page"><span class="icon-slot" data-icon="house" aria-hidden="true"></span>General</button>
+            <button class="preferences-nav-item is-active" type="button" data-settings-section="general" aria-current="page"><span class="icon-slot" data-icon="house" aria-hidden="true"></span>Startup</button>
+            <button class="preferences-nav-item" type="button" data-settings-section="search"><span class="icon-slot" data-icon="search" aria-hidden="true"></span>Search engine</button>
             <button class="preferences-nav-item" type="button" data-settings-section="appearance"><span class="icon-slot" data-icon="palette" aria-hidden="true"></span>Appearance</button>
             <button class="preferences-nav-item" type="button" data-settings-section="language"><span class="icon-slot" data-icon="globe" aria-hidden="true"></span>Language &amp; region</button>
-            <button class="preferences-nav-item" type="button" data-settings-section="search"><span class="icon-slot" data-icon="search" aria-hidden="true"></span>Search engine</button>
             <button class="preferences-nav-item" type="button" data-settings-section="tabs"><span class="icon-slot" data-icon="list" aria-hidden="true"></span>Tabs</button>
             <button class="preferences-nav-item" type="button" data-settings-section="performance"><span class="icon-slot" data-icon="list" aria-hidden="true"></span>Performance</button>
             <button class="preferences-nav-item" type="button" data-settings-section="privacy"><span class="icon-slot" data-icon="shield-check" aria-hidden="true"></span>Privacy &amp; data</button>
@@ -199,17 +237,16 @@
             <button class="preferences-nav-item" type="button" data-settings-section="developer"><span class="icon-slot" data-icon="terminal" aria-hidden="true"></span>Developer tools</button>
             <button class="preferences-nav-item" type="button" data-settings-section="about"><span class="icon-slot" data-icon="info" aria-hidden="true"></span>About NovaBrowser</button>
           </nav>
-          <p class="preferences-sidebar-footer">NovaBrowser 0.1.0 <span>·</span> Desktop preview</p>
         </aside>
         <div class="preferences-main">
           <div class="preferences-topbar">
-            <div class="preferences-breadcrumb">Settings <span>/</span> <strong id="settings-section-label">General</strong></div>
+            <div class="preferences-breadcrumb">Settings <span>/</span> <strong id="settings-section-label">Startup</strong></div>
             <button type="button" class="preferences-return" id="close-settings" title="Back to browsing"><span class="icon-slot" data-icon="x" aria-hidden="true"></span><span>Close settings</span></button>
           </div>
           <div class="preferences-content" id="settings-content">
             <form id="settings-form" class="preferences-form">
               <section class="preferences-section" data-settings-panel="general">
-                <div class="preferences-section-intro"><h1>General</h1><p>Choose how NovaBrowser starts and where your homepage leads.</p></div>
+                <div class="preferences-section-intro"><h1>Startup</h1><p>Choose how NovaBrowser starts and where your homepage leads.</p></div>
                 <div class="preferences-group">
                   <h2>On startup</h2>
                   <label class="preferences-row" for="startup-setting">
@@ -283,7 +320,7 @@
                   <h2>Default search engine</h2>
                   <label class="preferences-row" for="search-engine-setting">
                     <span class="preferences-row-text"><strong>Search used in the address bar</strong><small>Queries are sent to your chosen search provider.</small></span>
-                    <select id="search-engine-setting"><option value="google">Google</option><option value="bing">Bing</option><option value="duckduckgo">DuckDuckGo</option></select>
+                    <select id="search-engine-setting"><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option></select>
                   </label>
                   <div class="preferences-example-row"><span>Example</span><code>rust browser engine</code><span class="icon-slot" data-icon="arrow-right" aria-hidden="true"></span><span id="settings-search-example">Google Search</span></div>
                 </div>

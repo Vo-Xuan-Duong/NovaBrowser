@@ -44,6 +44,8 @@ pub enum Control {
     Back { tab: String },
     Forward { tab: String },
     Reload { tab: String },
+    Zoom { tab: String, percent: u16 },
+    Find { tab: String, request: u32, query: String, index: i32 },
     Layout { top: u32, width: u32, height: u32, visible: bool },
     ResourceBlocking { enabled: bool, extra_domains: String },
     SiteData { request_id: String, action: String, site: Option<String>, offset: usize },
@@ -421,6 +423,25 @@ impl State {
             Control::Reload { tab } => {
                 if let Some(page) = self.pages.get(&tab) { page.reload(); }
             }
+            Control::Zoom { tab, percent } => {
+                if let Some(page) = self.pages.get(&tab).filter(|_| (75..=200).contains(&percent)) {
+                    page.set_page_zoom(f32::from(percent) / 100.0);
+                }
+            }
+            Control::Find { tab, request, query, index } => {
+                if query.len() > 512 { return false; }
+                if let Some(page) = self.pages.get(&tab) {
+                    let query = serde_json::to_string(&query).expect("serializing a string");
+                    let source = include_str!("../../../crates/nova-desktop/src/page_find.js").trim();
+                    page.evaluate_javascript(format!("JSON.stringify(({source})({query}, {index}))"), move |result| {
+                        let values = match result {
+                            Ok(embedder_traits::JSValue::String(value)) => serde_json::from_str::<[u16; 2]>(&value).unwrap_or([0, 0]),
+                            _ => [0, 0],
+                        };
+                        emit(json!({"event":"find_result","tab":tab,"request":request,"result":values}));
+                    });
+                }
+            }
             Control::Layout { top, width, height, visible } => {
                 self.window.set_outer_position(PhysicalPosition::new(0, top as i32));
                 let size = PhysicalSize::new(width.max(1), height.max(1));
@@ -574,6 +595,24 @@ impl ApplicationHandler<Event> for Embedder {
                 state.input(InputEvent::MouseMove(MouseMoveEvent::new(state.cursor.into())));
             }
             WindowEvent::MouseInput { state: pressed, button, .. } => {
+                if button == WinitButton::Middle || (button == WinitButton::Left && state.modifiers.control_key()) {
+                    if pressed == ElementState::Released && state.visible {
+                        if let Some(page) = state.active_page() {
+                            let scale = page.device_pixels_per_css_pixel().get();
+                            let x = state.cursor.x / scale;
+                            let y = state.cursor.y / scale;
+                            let script = format!("document.elementFromPoint({x}, {y})?.closest('a[href]')?.href");
+                            page.evaluate_javascript(script, |result| {
+                                if let Ok(embedder_traits::JSValue::String(url)) = result {
+                                    if Url::parse(&url).ok().is_some_and(|url| allowed_web_url(&url)) {
+                                        emit(json!({"event":"open_link","url":url}));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    return;
+                }
                 let button = match button {
                     WinitButton::Left => MouseButton::Primary,
                     WinitButton::Right => MouseButton::Secondary,
@@ -641,6 +680,10 @@ impl ApplicationHandler<Event> for Embedder {
                         PhysicalKey::Code(code) => Some(code),
                         _ => None,
                     };
+                    if control && !alt && key_code == Some(KeyCode::KeyF) {
+                        emit(json!({"event":"find_shortcut"}));
+                        return;
+                    }
                     if control && key_code == Some(KeyCode::Tab) {
                         emit(json!({"event":"cycle_tab",
                             "backwards":state.modifiers.shift_key()}));

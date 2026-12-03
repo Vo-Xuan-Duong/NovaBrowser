@@ -155,10 +155,10 @@ assert.doesNotMatch(renderer, /cookies_for_url\(/,
   "Do not export cookie values to browser chrome");
 // Private windows use a separate browser and renderer process, never the normal profile.
 assert.match(storage, /pub fn private\(\) -> Self/);
-assert.match(storage, /Self \{ path: None, data: Mutex::new\(data\) \}/);
+assert.match(storage, /Self \{ path: None, data: Arc::new\(Mutex::new\(data\)\), restores_session: false \}/);
 assert.match(storage, /fn save\(&self, data: &BrowserData\)[\s\S]*?let Some\(path\) = self\.path\.as_ref\(\) else \{ return Ok\(\(\)\) \}/);
 assert.match(storage, /fn record_visit\([^\n]*\n\s*if self\.is_private\(\) \{ return Ok\(\(\)\); \}/);
-assert.match(storage, /fn save_session\([^\n]*\n\s*if self\.is_private\(\) \{ return Ok\(\(\)\); \}/);
+assert.match(storage, /fn save_session\([^\n]*\n\s*if !self\.restores_session \{ return Ok\(\(\)\); \}/);
 assert.match(browser, /if private_mode \{\s*BrowserDataStore::private\(\)/);
 assert.match(browser, /std::process::Command::new\(executable\)\.arg\("--private"\)\.spawn\(\)/);
 assert.match(adapter, /start\(self\.parent, browser, self\.private_mode\)/);
@@ -211,7 +211,7 @@ assert.match(check, /cargo test -p nova-desktop --no-default-features --features
 // The compatibility shell and future native shell share the actual runtime.
 assert.match(entry, /mod browser_runtime;/);
 assert.match(entry, /impl ShellHost for TauriShell/);
-assert.match(entry, /servo_embed::start\(parent, sender\.clone\(\), private_mode\)/);
+assert.match(entry, /servo_embed::start\(window\.hwnd\(\)\?\.0 as isize, commands\.clone\(\), browser_data\.is_private\(\)\)/);
 assert.match(entry, /shell_host::SurfaceLayout::from_css_boundary\(/);
 assert.match(runtime, /app: impl ShellHost/);
 assert.match(runtime, /bridge\.restart\(app\.commands\(\)\.clone\(\)\)/);

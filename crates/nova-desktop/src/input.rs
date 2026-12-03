@@ -4,12 +4,24 @@
 use obscura_browser::Page;
 use crate::viewport::Viewport;
 
-pub fn click(page: &mut Page, viewport: Viewport, x: f32, y: f32) {
-    let Some((x, y)) = viewport.point(x, y) else { return; };
+pub fn link_at(page: &mut Page, viewport: Viewport, x: f32, y: f32) -> Option<String> {
+    let (x, y) = viewport.point(x, y)?;
+    let script = format!("document.elementFromPoint({x}, {y})?.closest('a[href]')?.href");
+    link_url(page.evaluate(&script))
+}
+
+fn link_url(value: serde_json::Value) -> Option<String> {
+    value.as_str().filter(|url| crate::engine_api::external_page_url(url).is_ok()).map(str::to_owned)
+}
+
+pub fn click(page: &mut Page, viewport: Viewport, x: f32, y: f32) -> Option<String> {
+    let (x, y) = viewport.point(x, y)?;
     let script = format!(
         "(function() {{\
             const el = document.elementFromPoint({x}, {y});\
             if (!el) return;\
+            const link = el.closest('a[href][target=_blank i]:not([download])');\
+            if (link && /^https?:/.test(link.href)) return link.href;\
             const init = {{bubbles:true,cancelable:true,clientX:{x},clientY:{y},button:0}};\
             el.dispatchEvent(new MouseEvent('mousedown', init));\
             if (typeof el.focus === 'function') el.focus();\
@@ -17,7 +29,7 @@ pub fn click(page: &mut Page, viewport: Viewport, x: f32, y: f32) {
             if (typeof el.click === 'function') el.click();\
         }})()"
     );
-    page.evaluate(&script);
+    link_url(page.evaluate(&script))
 }
 
 pub fn scroll(page: &mut Page, viewport: Viewport, x: f32, y: f32, dx: f32, dy: f32) {

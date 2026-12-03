@@ -8,6 +8,7 @@ pub(crate) enum Command {
     SearchWithProvider(String, String),
     DismissSearchBlock,
     NewTab,
+    NewTabAt(String),
     ReopenTab,
     CloseTab(String),
     SleepTab(String),
@@ -15,6 +16,9 @@ pub(crate) enum Command {
     Back,
     Forward,
     Reload,
+    Zoom(u16),
+    Find { tab: String, request: u32, query: String, index: i32 },
+    OpenLinkAt(f32, f32),
     Resize(f32, f32),
     Click(f32, f32),
     Scroll(f32, f32, f32, f32),
@@ -34,6 +38,10 @@ pub(crate) enum Command {
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoConsole(serde_json::Value),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    ServoFind(serde_json::Value),
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
+    ServoFindShortcut,
+    #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoExited(String),
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     ServoFocusAddress,
@@ -50,6 +58,8 @@ pub(crate) enum Command {
 pub(crate) trait ShellHost {
     fn emit<T: Serialize + Clone>(&self, event: &str, payload: T) -> Result<(), String>;
     fn commands(&self) -> &mpsc::Sender<Command>;
+    #[cfg(not(feature = "servo-embed"))]
+    fn browser_context(&self) -> Option<std::sync::Arc<obscura_browser::BrowserContext>> { None }
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]
     fn renderer(&self) -> Option<&crate::servo_embed::ServoBridge>;
     #[cfg(all(feature = "servo-embed", target_os = "windows"))]

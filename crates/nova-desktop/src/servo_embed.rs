@@ -24,6 +24,8 @@ pub enum Control {
     Back { tab: String },
     Forward { tab: String },
     Reload { tab: String },
+    Zoom { tab: String, percent: u16 },
+    Find { tab: String, request: u32, query: String, index: i32 },
     Layout { top: u32, width: u32, height: u32, visible: bool },
     ResourceBlocking { enabled: bool, extra_domains: String },
     SiteData { request_id: String, action: String, site: Option<String>, offset: usize },
@@ -77,6 +79,8 @@ impl ServoBridge {
             Control::Back { tab } => json!({"op":"back","tab":tab}),
             Control::Forward { tab } => json!({"op":"forward","tab":tab}),
             Control::Reload { tab } => json!({"op":"reload","tab":tab}),
+            Control::Zoom { tab, percent } => json!({"op":"zoom","tab":tab,"percent":percent}),
+            Control::Find { tab, request, query, index } => json!({"op":"find","tab":tab,"request":request,"query":query,"index":index}),
             Control::Layout { top, width, height, visible } => json!({
                 "op":"layout","top":top,"width":width,"height":height,"visible":visible
             }),
@@ -171,6 +175,13 @@ fn dispatch_event(msg: &Value, browser: &mpsc::Sender<Command>) -> Result<bool, 
             }
         }
         "new_tab" => { let _ = browser.send(Command::NewTab); }
+        "open_link" if crate::engine_api::external_page_url(get("url")).is_ok() => {
+            let _ = browser.send(Command::NewTabAt(get("url").to_owned()));
+        }
+        "find_result" if tab.len() <= 128 && msg.get("result").is_some_and(Value::is_array) => {
+            let _ = browser.send(Command::ServoFind(msg.clone()));
+        }
+        "find_shortcut" => { let _ = browser.send(Command::ServoFindShortcut); }
         "reopen_tab" => { let _ = browser.send(Command::ReopenTab); }
         "close_tab" if tab.len() <= 128 => { let _ = browser.send(Command::CloseTab(tab)); }
         "back" => { let _ = browser.send(Command::Back); }
