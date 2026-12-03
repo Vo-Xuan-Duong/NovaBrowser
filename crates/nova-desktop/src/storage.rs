@@ -1,5 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,6 +13,47 @@ use crate::navigation::normalize_address_with_search;
 const MAX_HISTORY_ENTRIES: usize = 500;
 pub const MAX_TABS: usize = 8;
 const MAX_SESSION_URL_LENGTH: usize = 4096;
+
+// Stage writes next to the profile so the rename stays on the same volume.
+fn write_profile_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    // A killed process can leave a staging file behind. Never truncate or
+    // reuse one, even if the operating system has recycled its process ID.
+    let (temp_path, mut file) = loop {
+        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".nova-profile-{}-{id}.tmp", std::process::id()));
+        match options.open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+
+    let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    // Never delete the old profile to make the rename succeed. A failed
+    // replacement must leave it intact.
+    let result = staged.and_then(|()| fs::rename(&temp_path, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,11 +246,8 @@ impl BrowserDataStore {
 
     fn save(&self, data: &BrowserData) -> Result<(), String> {
         let Some(path) = self.path.as_ref() else { return Ok(()) };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
         let bytes = serde_json::to_vec_pretty(data).map_err(|error| error.to_string())?;
-        fs::write(path, bytes).map_err(|error| error.to_string())
+        write_profile_atomically(path, &bytes).map_err(|error| error.to_string())
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -327,6 +367,49 @@ impl BrowserDataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn profile_test_dir(scenario: &str) -> PathBuf {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "nova-profile-{scenario}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn saves_replace_the_profile_and_ignore_unpublished_staging_files() {
+        let directory = profile_test_dir("replace");
+        let path = directory.join("profile.json");
+        let orphan = directory.join(".nova-profile-orphan.tmp");
+        let store = BrowserDataStore::load(path.clone());
+        let changed = BrowserSettings { theme: "dark".into(), ..BrowserSettings::default() };
+        store.save_settings(changed.clone()).unwrap();
+        fs::write(&orphan, b"{incomplete").unwrap();
+
+        store.toggle_bookmark("Rust".into(), "https://www.rust-lang.org/".into()).unwrap();
+
+        let loaded = BrowserDataStore::load(path);
+        assert_eq!(loaded.settings(), changed);
+        assert!(loaded.is_bookmarked("https://www.rust-lang.org/"));
+        assert_eq!(fs::read(&orphan).unwrap(), b"{incomplete");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_keeps_destination_and_removes_its_staging_file() {
+        let directory = profile_test_dir("failed-replace");
+        let path = directory.join("profile.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), b"unchanged").unwrap();
+
+        assert!(write_profile_atomically(&path, b"{}").is_err());
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"unchanged");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn private_profile_never_records_visits_or_sessions() {
