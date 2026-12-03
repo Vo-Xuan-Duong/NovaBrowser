@@ -133,4 +133,6 @@ assert.match(ui, /4 if sleepable => self.send\(Command::SleepTab\(tab.id\)\)/);
 assert.match(ui, /4 if tab.sleeping => self.activate\(index\)/);
 assert.match(ui, /GetNextDlgTabItem\(/);
 assert.match(locale, /"Reopen closed tab" => "Mở lại tab đã đóng"/);
+assert.match(ui, /BrowserDataStore::load_exclusive\(path\)/);
+assert.match(ui, /self.last_layout.is_none\(\) && self.renderer.is_running\(\)/);
 console.log("Native Win32 shell contracts passed");
