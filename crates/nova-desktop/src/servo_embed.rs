@@ -41,8 +41,8 @@ struct Process {
     child: Mutex<Child>,
     alive: Arc<AtomicBool>,
 }
-impl Drop for Process {
-    fn drop(&mut self) {
+impl Process {
+    fn terminate(&self) {
         self.alive.store(false, Ordering::Release);
         // Never leave an orphan with a window parented to NovaBrowser's HWND.
         if let Ok(mut child) = self.child.lock() {
@@ -50,6 +50,9 @@ impl Drop for Process {
             let _ = child.wait();
         }
     }
+}
+impl Drop for Process {
+    fn drop(&mut self) { self.terminate(); }
 }
 
 #[derive(Clone)]
@@ -64,6 +67,10 @@ impl ServoBridge {
     }
 
     pub fn restart(&self, browser: mpsc::Sender<Command>) -> Result<(), String> {
+        // Stop the old renderer before creating a new one. Do not hold the
+        // shared process-slot mutex while waiting on the child.
+        let previous = self.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
+        previous.terminate();
         let replacement = start(self.parent, browser, self.private_mode)?;
         let next = replacement.process.lock().map_err(|_| "Servo process lock poisoned")?.clone();
         *self.process.lock().map_err(|_| "Servo process lock poisoned")? = next;
