@@ -589,7 +589,7 @@ fn profile(private_mode: bool) -> Result<BrowserDataStore, String> {
     // Do not race writes from the current Tauri shell during migration.
     let path = PathBuf::from(appdata).join("com.novabrowser.desktop")
         .join("native-preview-browser-data.json");
-    Ok(BrowserDataStore::load(path))
+    BrowserDataStore::load_exclusive(path)
 }
 
 pub(crate) fn show_error(message: &str) {
