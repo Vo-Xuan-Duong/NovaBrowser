@@ -8,7 +8,10 @@ use std::collections::{HashMap, VecDeque};
 use std::cell::RefCell;
 use std::num::NonZeroIsize;
 use std::rc::Rc;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
+#[path = "../../../crates/nova-desktop/src/ipc_line.rs"]
+mod ipc_line;
+use ipc_line::{read_frame, Frame, MAX_PAYLOAD};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -83,10 +86,11 @@ fn main() {
     // Blocking stdin is read on a separate thread; all Servo handles stay on
     // the native event loop main thread.
     std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let Ok(line) = line else { break; };
-            if line.len() > 65536 { continue; }
-            match serde_json::from_str::<Control>(&line) {
+        let stdin = io::stdin();
+        let mut reader = stdin.lock();
+        while let Ok(Some(frame)) = read_frame(&mut reader, MAX_PAYLOAD) {
+            let Frame::Data(line) = frame else { continue };
+            match serde_json::from_slice::<Control>(&line) {
                 Ok(command) => {
                     if input_proxy.send_event(Event::Control(command)).is_err() {
                         break;
